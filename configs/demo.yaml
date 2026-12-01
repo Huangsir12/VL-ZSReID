@@ -1,0 +1,39 @@
+# M0 demo: no video files and no model weights required.
+# Three synthetic cameras, IoU tracker, real-time dashboard.
+runtime:
+  device: auto
+  target_fps: 15
+  loop: true
+  synthetic_fallback: true
+  frame_skip: true
+
+tracking:
+  backend: synthetic       # synthetic | auto | ultralytics | mock
+  detector: yolo11n.pt
+  tracker: bytetrack.yaml
+  conf: 0.35
+  iou: 0.3
+  classes: [0]
+  max_age: 30
+
+dashboard:
+  host: 0.0.0.0
+  port: 6006
+  tile_fps: 12
+  jpeg_quality: 82
+  title: "VL-ZSReID · M0"
+
+# M0 demo stays tracking-only. Use configs/site6.yaml for the M1 cross-camera demo.
+gim:
+  enabled: false
+
+cameras:
+  - id: cam_01
+    source: synthetic:cam_01
+    location: [0.0, 0.0]
+  - id: cam_02
+    source: synthetic:cam_02
+    location: [12.0, 2.0]
+  - id: cam_03
+    source: synthetic:cam_03
+    location: [24.0, 4.0]

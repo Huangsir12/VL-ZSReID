@@ -1,0 +1,92 @@
+# M1: 6-camera straight-line topology, CLIP fast path + GIM global IDs.
+# Camera order follows the video filenames 00..05. Adjust the order/time_offset
+# if the physical camera order is different; topology edges follow this order.
+runtime:
+  device: auto
+  target_fps: 5
+  loop: false
+  synthetic_fallback: false
+  frame_skip: true
+
+tracking:
+  backend: auto             # YOLO11n + ByteTrack on AutoDL; motion fallback locally
+  detector: yolo11n.pt
+  tracker: bytetrack.yaml
+  conf: 0.35
+  iou: 0.3
+  classes: [0]
+  max_age: 30
+
+embedding:
+  backend: auto             # clip on AutoDL; mock fallback if torch/CLIP is unavailable
+  model: openai/clip-vit-base-patch32
+  device: auto
+  batch_size: 8
+  allow_mock: true
+
+crop:
+  policy: best_after_k
+  k: 5
+  margin: 0.08
+  min_size: 32
+
+topology:
+  enabled: true
+  auto_line: true
+  line_distance_m: 10.0
+  line_time_min: -40.0     # adjacent cameras overlap; allow simultaneous appearances
+  line_time_max: 40.0
+  line_sigma_s: 20.0
+  unknown_max_gap_s: 300.0
+  unknown_sigma_s: 60.0
+  same_camera_max_gap_s: 120.0
+  mu_s: 10.0               # adjacent camera distance is 10m; no spatial penalty there
+  sigma_s: 5.0
+  time_slack_s: 30.0       # tolerate asynchronous worker processing
+
+gim:
+  enabled: true
+  candidate_k: 64
+  tau_accept: 0.78
+  tau_uncertain: 0.68
+  tau_new: 0.55
+  margin: 0.02
+  identity_ttl_s: 900
+  ema_alpha: 0.8
+  max_time_gap_s: 300
+  allow_concurrent_cameras: true
+  score_mode: appearance_kernel
+  name_prefix: "P"
+
+dashboard:
+  host: 0.0.0.0
+  port: 6006
+  tile_fps: 6
+  jpeg_quality: 82
+  title: "VL-ZSReID · M1"
+
+cameras:
+  - id: cam_01
+    source: ../data/demo/00_2025_07_02_14_28_04_649~1.mp4
+    location: [0.0, 0.0]
+    time_offset: 1.677
+  - id: cam_02
+    source: ../data/demo/01_2025_07_02_14_28_03_290.mp4
+    location: [10.0, 0.0]
+    time_offset: 0.318
+  - id: cam_03
+    source: ../data/demo/02_2025_07_02_14_28_04_915.mp4
+    location: [20.0, 0.0]
+    time_offset: 1.943
+  - id: cam_04
+    source: ../data/demo/03_2025_07_02_14_28_04_650.mp4
+    location: [30.0, 0.0]
+    time_offset: 1.678
+  - id: cam_05
+    source: ../data/demo/04_2025_07_02_14_28_04_758.mp4
+    location: [40.0, 0.0]
+    time_offset: 1.786
+  - id: cam_06
+    source: ../data/demo/05_2025_07_02_14_28_02_972.mp4
+    location: [50.0, 0.0]
+    time_offset: 0.0

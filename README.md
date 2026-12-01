@@ -1,0 +1,218 @@
+# VL-ZSReID
+
+Zero-shot multi-camera pedestrian ReID, engineering implementation of the paper
+*Zero-Shot Real-Time Pedestrian Re-Identification Services via Edge-to-Edge Cooperation* (IEEE TSC 2026).
+
+Current milestones:
+
+- **M0** — multi-camera real-time tracking + dashboard.
+- **M1** — CLIP fast path + Global Identity Manager (cross-camera global IDs) + topology/time gating + dashboard identity view.
+- M2/M3 — batch association and VLM/ACG Tier-2 refinement.
+
+Architecture document: [`docs/ALGORITHM_ARCHITECTURE.md`](docs/ALGORITHM_ARCHITECTURE.md)
+Data audit: [`docs/DATA_AUDIT.md`](docs/DATA_AUDIT.md)
+
+---
+
+## M0 scope
+
+- [x] Multi-camera video / synthetic sources, frame pacing, frame skipping
+- [x] Pluggable tracking backend:
+  - `synthetic` — synthetic scene + IoU tracker (no weights, no GPU)
+  - `auto` / `ultralytics` — YOLO11n + ByteTrack
+  - `mock` — motion detector + IoU tracker (CPU fallback)
+- [x] Per-camera track lifecycle, local track IDs, lost/ended handling
+- [x] MJPEG dashboard: camera wall, burned-in boxes/IDs, FPS/tracks, event feed
+- [x] WebSocket events + REST API
+- [x] Tests for config, tracking, API
+
+## M1 scope
+
+- [x] CLIP image encoder (ViT-B/32 default) with lazy loading and mock fallback
+- [x] High-quality crop selection (`best_after_k`) before embedding
+- [x] TID cache per (camera, local track)
+- [x] Numpy cosine vector store for identities
+- [x] Global Identity Manager: appearance top-k → topology/time filter → exclusivity → assign/confirm/new
+- [x] Topology graph with per-edge transition priors; straight-line auto layout
+- [x] TCFG-style temporal/spatial Gaussian kernels
+- [x] Dashboard: global ID on boxes, identity panel, cross-camera events
+- [x] Offline link-label audit + pairwise evaluation scripts
+- [x] Detector training split preparation
+
+Not yet in M1: VLM/ACG captions and Tier-2 fusion (M3), batch association (M2),
+edge hardware deployment.
+
+---
+
+## Quickstart (no videos, no model weights)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m vlzsreid.cli.run_demo --config configs/demo.yaml
+```
+
+Open <http://localhost:6006>. Three synthetic cameras should appear with moving
+people, boxes and local track IDs. M0 demo keeps GIM disabled.
+
+## Run M1 on the 6-camera site
+
+The repo contains the provided videos under `data/demo/` and the M1 config
+`configs/site6.yaml` (straight-line topology, camera order 00..05).
+
+```bash
+# AutoDL / GPU box
+pip install -r requirements-full.txt
+export YOLO_CONFIG_DIR=/root/autodl-tmp/ultralytics
+export HF_HOME=/root/autodl-tmp/hf
+python -m vlzsreid.cli.run_demo --config configs/site6.yaml --host 0.0.0.0 --port 6006
+```
+
+Then forward the port:
+
+```bash
+ssh -L 6006:127.0.0.1:6006 user@autodl-host
+# browser: http://localhost:6006
+```
+
+On a CPU-only box, `tracking.backend=auto` falls back to motion/IoU and
+`embedding.backend=auto` falls back to the mock colour descriptor. It will show
+global IDs, but **mock embeddings are not an accuracy path**:
+
+```bash
+python -m vlzsreid.cli.run_demo --config configs/site6.yaml --target-fps 1
+```
+
+If the physical camera order differs from 00..05, edit the `cameras` order and
+`time_offset` values in `configs/site6.yaml`; topology edges follow that order.
+
+## Data and training usability
+
+See `docs/DATA_AUDIT.md` for the generated audit. Summary:
+
+| Label set | Contents | Usability |
+|---|---|---|
+| `Dajixiang_detect` | 1,711 frames / 9,177 person boxes, YOLO format, 1 fps, adjacent two videos | **Yes** for detector fine-tuning/domain adaptation; split by segment/time (script provided); does not cover all 6 views |
+| `DaJixiang_reid` | 7,740 crops / 315 IDs, all camera_001; train/test/query | **Single-camera closed-set**; train/query IDs overlap test IDs; not a cross-camera generalization benchmark |
+| `Dajixiang_link` | 20,805 crops, 5 adjacent-camera JSON maps, 1,016 entries | **953 time-consistent positive pairs** after ±40s filter; good for pairwise evaluation/threshold calibration; direct union-find global closure has conflicts (28 duplicate value mappings, 26 components with duplicate camera nodes) |
+
+Commands:
+
+```bash
+python -m scripts.audit_labels
+# Run this on the machine that will train (it writes absolute paths):
+python -m scripts.prepare_detector_dataset
+# train detector (after installing ultralytics):
+# yolo detect train model=yolo11n.pt data=data/label/Dajixiang_detect/dataset.yaml imgsz=640 epochs=50 batch=16
+```
+
+Pairwise CLIP/GIM evaluation on the link labels (run on GPU for real CLIP):
+
+```bash
+python -m scripts.eval_link_pairs --backend clip \
+  --max-positives 953 --max-negatives 1900 \
+  --out docs/LINK_EVAL.md --json-out docs/LINK_EVAL.json \
+  --pairs-out docs/LINK_PAIRS.json   # optional: positive/negative pairs for link-model training
+```
+
+Use the reported best threshold / TPR@FPR to set `gim.tau_accept`,
+`gim.tau_uncertain` and `gim.margin` in `configs/site6.yaml`.
+
+## Configuration
+
+Key fields (see `configs/site6.yaml`):
+
+| Field | Meaning |
+|---|---|
+| `runtime.target_fps` | Processing FPS per camera |
+| `runtime.device` | `auto` / `cpu` / `cuda` for YOLO and CLIP |
+| `tracking.backend` | `synthetic` / `auto` / `ultralytics` / `mock` |
+| `tracking.max_age` | Frames before a lost track is ended |
+| `embedding.backend` | `auto` / `clip` / `mock` |
+| `embedding.model` | CLIP model id (ViT-B/32 default) |
+| `crop.policy` | `best_after_k` / `first` |
+| `topology.auto_line` | Connect cameras in config order (current site) |
+| `topology.line_time_min/max` | Per-edge transition window (negative = simultaneous/overlap) |
+| `gim.tau_accept` | Score threshold for confirmed assignment |
+| `gim.tau_uncertain` | Score threshold for "confirming" |
+| `gim.candidate_k` | Appearance ANN top-k before topology/time filtering |
+| `gim.identity_ttl_s` | How long a lost global ID is retained |
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/` | dashboard |
+| GET | `/health` | health |
+| GET | `/api/cameras` | camera list + runtime metrics |
+| GET | `/api/tracks` | active/lost tracks (with global IDs) |
+| GET | `/api/identities` | global identities + stats |
+| GET | `/api/metrics` | global metrics |
+| GET | `/api/events?since=` | event log (track + identity events) |
+| GET | `/api/snapshot` | cameras + tracks + identities + metrics |
+| GET | `/snapshot/{camera_id}.jpg` | latest annotated frame |
+| GET | `/video/{camera_id}.mjpg` | MJPEG stream |
+| WS | `/ws/events` | events + 1 Hz snapshot |
+
+## Verification status
+
+Verified in the current CPU-only WSL session:
+
+- 3-camera synthetic demo: stable local track IDs, dashboard tiles, MJPEG,
+  WebSocket snapshot/events.
+- 2-camera video replay: frame pacing, frame skipping, motion fallback.
+- M1 6-camera site replay with mock embeddings: tracks receive global IDs,
+  `/api/identities` and dashboard identity panel work, cross-camera events are
+  emitted.
+- API smoke tests and unit tests: **29 passed**.
+
+Not yet executed in this session:
+
+- YOLO11n + ByteTrack (`tracking.backend: auto`) needs `ultralytics` + torch.
+- Real CLIP embeddings (`embedding.backend: clip`) need `transformers` + torch
+  and model weights; run `scripts/eval_link_pairs.py --backend clip` on AutoDL
+  to calibrate GIM thresholds.
+- VLM/ACG Tier-2 is M3.
+
+## Tests
+
+```bash
+pytest -q
+```
+
+Tests do not require ultralytics, torch, CLIP, or a GPU.
+
+## Layout
+
+```
+vlzsreid/
+├── core/        config + data types
+├── io/          video/synthetic sources
+├── tracking/    detectors, IoU/ByteTrack backends, crop selector, lifecycle
+├── embedding/   CLIP / mock embedders
+├── retrieval/   vector store, TCFG kernels
+├── identity/    topology, TID cache, Global Identity Manager
+├── pipeline/    orchestrator, drawing, event bus
+├── api/         FastAPI + MJPEG + WebSocket
+├── dashboard/   static HTML/CSS/JS
+└── cli/         run_demo
+configs/         demo, video replay, 6-camera site config
+scripts/         audit, link eval, detector dataset prep, synthetic videos
+tests/           unit + API tests
+docs/            architecture, data audit
+```
+
+## Notes / limitations
+
+- M1 uses CLIP-only fast-path embeddings; VLM/ACG fusion and Tier-2 refinement
+  are M3. Thresholds in `configs/site6.yaml` are initial guesses; calibrate on
+  `docs/LINK_EVAL.md`.
+- The CPU `mock` embedder is only for plumbing/demo; it is not a ReID model.
+- `Dajixiang_link` has ambiguous many-to-one mappings; the offline evaluator
+  filters by time consistency and can exclude conflicts, but path-level GT still
+  needs cleaning.
+- MJPEG uses one HTTP connection per camera; browsers limit concurrent
+  connections per host. 6 tiles are okay; larger walls need JPEG-over-WS/WebRTC.
+- Camera order/time offsets in `configs/site6.yaml` assume videos 00..05 map to
+  cam_01..cam_06 in a straight line; adjust if the physical layout differs.

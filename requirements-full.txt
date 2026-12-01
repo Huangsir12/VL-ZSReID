@@ -1,0 +1,14 @@
+# M0 core
+-r requirements.txt
+
+# Real detector/tracker on AutoDL or a GPU box. Install the correct torch build
+# for your CUDA version first if the AutoDL image does not already provide it.
+ultralytics>=8.3.0
+
+# M1: CLIP fast path (transformers CLIPModel / CLIPProcessor)
+transformers>=4.49
+Pillow>=10.0
+
+# M3 (VLM slow path) will add:
+# qwen-vl-utils
+# accelerate

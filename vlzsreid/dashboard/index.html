@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VL-ZSReID · M0</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">VL</div>
+      <div>
+        <h1 id="page-title">VL-ZSReID</h1>
+        <p class="subtitle">多路实时跟踪 · CLIP fast path · 跨镜全局 ID</p>
+      </div>
+    </div>
+    <div class="status">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">connecting</span>
+    </div>
+  </header>
+
+  <section class="metrics" id="metrics">
+    <div class="metric"><span class="metric-label">Cameras</span><span class="metric-value" id="m-cameras">-</span></div>
+    <div class="metric"><span class="metric-label">Online</span><span class="metric-value" id="m-online">-</span></div>
+    <div class="metric"><span class="metric-label">Active tracks</span><span class="metric-value" id="m-tracks">-</span></div>
+    <div class="metric"><span class="metric-label">Global IDs</span><span class="metric-value" id="m-identities">-</span></div>
+    <div class="metric"><span class="metric-label">Avg FPS</span><span class="metric-value" id="m-fps">-</span></div>
+    <div class="metric"><span class="metric-label">Frames</span><span class="metric-value" id="m-frames">-</span></div>
+    <div class="metric"><span class="metric-label">Uptime</span><span class="metric-value" id="m-uptime">-</span></div>
+  </section>
+
+  <main class="layout">
+    <section class="panel cameras-panel">
+      <div class="panel-head">
+        <h2>Camera wall</h2>
+        <span class="hint">tracking overlay is burned into the stream</span>
+      </div>
+      <div id="camera-grid" class="camera-grid">
+        <div class="empty">Waiting for cameras…</div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head"><h2>Cross-camera events</h2><span class="hint" id="event-count">0</span></div>
+        <div id="event-feed" class="event-feed">
+          <div class="empty small">No events yet.</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Global identities</h2><span class="hint" id="identity-count">0</span></div>
+        <div id="identity-list" class="identity-list">
+          <div class="empty small">No identities yet.</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2>Active tracks</h2><span class="hint" id="track-count">0</span></div>
+        <div class="table-wrap">
+          <table class="track-table">
+            <thead>
+              <tr><th>Camera</th><th>Track</th><th>Global</th><th>State</th><th>Hits</th></tr>
+            </thead>
+            <tbody id="track-body">
+              <tr><td colspan="5" class="empty small">No tracks yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span>VL-ZSReID algorithm M0</span>
+    <span id="footer-mode">backend: -</span>
+    <span>architecture: docs/ALGORITHM_ARCHITECTURE.md</span>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

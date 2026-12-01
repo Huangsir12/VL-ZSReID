@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.runs/
+runs/
+data/
+.data/
+*.jpg
+*.jpeg
+*.sqlite
+*.faiss
