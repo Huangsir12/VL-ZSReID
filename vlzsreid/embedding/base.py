@@ -58,6 +58,7 @@ def build_embedder(config: EmbeddingConfig) -> Embedder:
             model_name=config.model,
             device=config.device,
             batch_size=config.batch_size,
+            head_checkpoint=config.head_checkpoint,
         )
         logger.info("embedding backend=%s dim=%d device=%s", embedder.name, embedder.dim, embedder.device)
         return embedder

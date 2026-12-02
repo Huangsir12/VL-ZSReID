@@ -11,6 +11,7 @@ Current milestones:
 
 Architecture document: [`docs/ALGORITHM_ARCHITECTURE.md`](docs/ALGORITHM_ARCHITECTURE.md)
 Data audit: [`docs/DATA_AUDIT.md`](docs/DATA_AUDIT.md)
+Training guide: [`docs/TRAINING.md`](docs/TRAINING.md)
 
 ---
 
@@ -66,6 +67,10 @@ The repo contains the provided videos under `data/demo/` and the M1 config
 pip install -r requirements-full.txt
 export YOLO_CONFIG_DIR=/root/autodl-tmp/ultralytics
 export HF_HOME=/root/autodl-tmp/hf
+# If huggingface.co is slow/blocked (mainland AutoDL), use the mirror:
+# export HF_ENDPOINT=https://hf-mirror.com
+# If Xet download stalls, disable it:
+# export HF_HUB_DISABLE_XET=1
 python -m vlzsreid.cli.run_demo --config configs/site6.yaml --host 0.0.0.0 --port 6006
 ```
 
@@ -119,6 +124,42 @@ python -m scripts.eval_link_pairs --backend clip \
 Use the reported best threshold / TPR@FPR to set `gim.tau_accept`,
 `gim.tau_uncertain` and `gim.margin` in `configs/site6.yaml`.
 
+## Training
+
+Both detector and ReID training are implemented; see
+[`docs/TRAINING.md`](docs/TRAINING.md) for the full runbook.
+
+```bash
+# 1) Detection: fine-tune YOLO11n
+python -m scripts.prepare_detector_dataset       # run on the training machine
+python -m scripts.train_detector \
+  --data data/label/Dajixiang_detect/dataset.yaml \
+  --model yolo11n.pt --epochs 50 --imgsz 960 --batch 8 --device 0 --export onnx
+
+# 2) ReID: prepare splits, extract frozen-CLIP features, train a site ReID head
+python -m scripts.prepare_reid_data
+python -m scripts.extract_clip_features \
+  --backend clip --device cuda --batch-size 32 \
+  --out-dir data/label/reid_features --name features
+python -m scripts.train_reid \
+  --features data/label/reid_features/features.npz \
+  --epochs 30 --batch-size 128 --device 0 --out-dir runs/reid_head
+```
+
+- Detection output: `runs/detect/site_det/weights/best.pt`; set `tracking.detector`.
+- ReID output: `runs/reid_head/best.pt`; set `embedding.head_checkpoint`
+  (relative to `configs/`: `../runs/reid_head/best.pt`).
+- ReID training is deliberately **frozen CLIP + small head** because the provided
+  ReID labels are single-camera closed-set; the head is trained with camera_001
+  ID classification plus cross-camera link pairs. A full OSNet/CNN trainer can
+  reuse the same manifests later.
+- Compare zero-shot vs head on link pairs:
+  ```bash
+  python -m scripts.eval_link_pairs --backend clip --out docs/LINK_EVAL_zero_shot.md
+  python -m scripts.eval_link_pairs --backend clip --head-checkpoint runs/reid_head/best.pt \
+    --out docs/LINK_EVAL_head.md
+  ```
+
 ## Configuration
 
 Key fields (see `configs/site6.yaml`):
@@ -165,7 +206,9 @@ Verified in the current CPU-only WSL session:
 - M1 6-camera site replay with mock embeddings: tracks receive global IDs,
   `/api/identities` and dashboard identity panel work, cross-camera events are
   emitted.
-- API smoke tests and unit tests: **29 passed**.
+- Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
+  `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
+- API smoke tests and unit tests: **35 passed**.
 
 Not yet executed in this session:
 
@@ -173,6 +216,8 @@ Not yet executed in this session:
 - Real CLIP embeddings (`embedding.backend: clip`) need `transformers` + torch
   and model weights; run `scripts/eval_link_pairs.py --backend clip` on AutoDL
   to calibrate GIM thresholds.
+- Actual detector/ReID training needs a GPU; run the commands in
+  `docs/TRAINING.md` on AutoDL.
 - VLM/ACG Tier-2 is M3.
 
 ## Tests
@@ -190,17 +235,18 @@ vlzsreid/
 ├── core/        config + data types
 ├── io/          video/synthetic sources
 ├── tracking/    detectors, IoU/ByteTrack backends, crop selector, lifecycle
-├── embedding/   CLIP / mock embedders
+├── embedding/   CLIP / mock embedders, ReID head
 ├── retrieval/   vector store, TCFG kernels
 ├── identity/    topology, TID cache, Global Identity Manager
+├── eval/        ReID metrics (Rank-1/mAP, pair AUC)
 ├── pipeline/    orchestrator, drawing, event bus
 ├── api/         FastAPI + MJPEG + WebSocket
 ├── dashboard/   static HTML/CSS/JS
 └── cli/         run_demo
 configs/         demo, video replay, 6-camera site config
-scripts/         audit, link eval, detector dataset prep, synthetic videos
+scripts/         audit, link eval, data prep, detector/ReID training, synthetic videos
 tests/           unit + API tests
-docs/            architecture, data audit
+docs/            architecture, data audit, training guide
 ```
 
 ## Notes / limitations

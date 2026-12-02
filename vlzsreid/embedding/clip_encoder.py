@@ -17,6 +17,7 @@ class ClipEmbedder:
         model_name: str = "openai/clip-vit-base-patch32",
         device: str = "auto",
         batch_size: int = 8,
+        head_checkpoint: str | None = None,
     ):
         import torch  # lazy optional dependency
         from PIL import Image
@@ -37,6 +38,19 @@ class ClipEmbedder:
         self._model = CLIPModel.from_pretrained(model_name).to(device).eval()
         self._processor = CLIPProcessor.from_pretrained(model_name)
         self.dim = int(self._model.config.projection_dim)
+        self._head = None
+        if head_checkpoint:
+            from vlzsreid.embedding.reid_head import load_head
+
+            head, meta = load_head(head_checkpoint, device=device)
+            if int(meta.get("in_dim", self.dim)) != self.dim:
+                raise ValueError(
+                    f"ReID head expects in_dim={meta.get('in_dim')}, but CLIP dim={self.dim}"
+                )
+            self._head = head
+            self.dim = int(meta.get("out_dim", self.dim))
+            self.name += "+reid_head"
+            logger.info("Loaded ReID head %s (in=%d out=%d)", head_checkpoint, meta.get("in_dim"), self.dim)
         self._lock = threading.Lock()
 
     def encode_images(self, images: list[np.ndarray]) -> np.ndarray:
@@ -57,7 +71,10 @@ class ClipEmbedder:
                 feats = self._model.get_image_features(**inputs)
                 if hasattr(feats, "pooler_output"):
                     feats = feats.pooler_output
-                feats = torch.nn.functional.normalize(feats.float(), dim=-1)
+                feats = feats.float()
+                if self._head is not None:
+                    feats = self._head.forward_features(feats)
+                feats = torch.nn.functional.normalize(feats, dim=-1)
                 outputs.append(feats.cpu().numpy().astype(np.float32))
         if len(outputs) == 1:
             return outputs[0]

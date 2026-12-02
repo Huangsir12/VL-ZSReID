@@ -64,6 +64,7 @@ def audit_detect(root: Path) -> dict:
 def audit_reid(root: Path) -> dict:
     out: dict = {}
     split_ids: dict[str, set[int]] = {}
+    split_names: dict[str, set[str]] = {}
     for split in ("train", "test", "query"):
         files = sorted((root / split).glob("*.jpg"))
         ids = []
@@ -77,6 +78,7 @@ def audit_reid(root: Path) -> dict:
             if image is not None:
                 dims.append((image.shape[1], image.shape[0]))
         split_ids[split] = set(ids)
+        split_names[split] = {path.name for path in files}
         counter = collections.Counter(ids)
         out[split] = {
             "images": len(files),
@@ -91,6 +93,13 @@ def audit_reid(root: Path) -> dict:
         "test_query": len(split_ids["test"] & split_ids["query"]),
         "train_query": len(split_ids["train"] & split_ids["query"]),
         "union": len(split_ids["train"] | split_ids["test"] | split_ids["query"]),
+        "file_overlap": {
+            "train_test": len(split_names["train"] & split_names["test"]),
+            "test_query": len(split_names["test"] & split_names["query"]),
+            "train_query": len(split_names["train"] & split_names["query"]),
+            "unique_files": len(set().union(*split_names.values())),
+            "total_files": sum(len(v) for v in split_names.values()),
+        },
     }
     return out
 
@@ -229,7 +238,12 @@ def write_report(out: Path, detect: dict, reid: dict, link: dict) -> None:
         "",
         f"- ID 重叠：train∩test={reid['overlap']['train_test']}，test∩query={reid['overlap']['test_query']}，"
         f"train∩query={reid['overlap']['train_query']}，并集={reid['overlap']['union']}",
-        "- **结论：单摄像头、闭集切分（train/query 的 ID 基本都在 test 中出现），不是跨摄像头泛化评测集。**",
+        f"- 文件重叠：train∩test={reid['overlap']['file_overlap']['train_test']}，"
+        f"test∩query={reid['overlap']['file_overlap']['test_query']}，"
+        f"train∩query={reid['overlap']['file_overlap']['train_query']}；"
+        f"唯一文件={reid['overlap']['file_overlap']['unique_files']} / 总数={reid['overlap']['file_overlap']['total_files']}",
+        "- **结论：单摄像头、闭集切分；train/query 是 test 的子集，合并训练/评测时必须按文件名去重；"
+        "train/query 的 ID 基本都在 test 中出现，不是跨摄像头泛化评测集。**",
         "",
         "## 3. 跨镜 link 标注（Dajixiang_link）",
         "",

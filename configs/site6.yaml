@@ -23,6 +23,8 @@ embedding:
   device: auto
   batch_size: 8
   allow_mock: true
+  # After `scripts/train_reid.py`, enable the site-adapted head:
+  # head_checkpoint: ../runs/reid_head/best.pt   # resolved relative to this config
 
 crop:
   policy: best_after_k

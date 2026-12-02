@@ -126,6 +126,8 @@ def sample_negatives(
                 return negatives
             # Same gate B, different person.
             candidates_b = by_camera[b[0]]
+            if not candidates_b:
+                continue
             for _try in range(25):
                 b_neg = rng.choice(candidates_b)
                 if b_neg == b or (a, b_neg) in positives_set:
@@ -139,6 +141,8 @@ def sample_negatives(
                 break
             # Same gate A, different person.
             candidates_a = by_camera[a[0]]
+            if not candidates_a:
+                continue
             for _try in range(25):
                 a_neg = rng.choice(candidates_a)
                 if a_neg == a or (a_neg, b) in positives_set:
@@ -285,6 +289,7 @@ def main() -> int:
     parser.add_argument("--model", default="openai/clip-vit-base-patch32")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--head-checkpoint", default=None, help="Optional trained ReID head for CLIP features")
     parser.add_argument("--fps", type=float, default=25.0)
     parser.add_argument("--time-window", type=float, default=40.0)
     parser.add_argument("--max-positives", type=int, default=1000)
@@ -330,9 +335,12 @@ def main() -> int:
             device=args.device,
             batch_size=args.batch_size,
             allow_mock=True,
+            head_checkpoint=args.head_checkpoint,
         )
     )
     print(f"embedder={embedder.name} dim={embedder.dim}")
+    if args.backend == "clip" and embedder.name.startswith("mock"):
+        print("WARNING: CLIP requested but mock fallback was used; metrics are not meaningful.")
     embeddings = embed_tracklets(
         keys,
         tracklets,

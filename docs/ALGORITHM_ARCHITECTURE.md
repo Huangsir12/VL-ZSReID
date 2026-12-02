@@ -936,7 +936,8 @@ VL-zsReID/
 
 - 6 路视频回放：每路局部 track ID；新轨迹进入 GIM 后获得全局 ID；
   身份面板/`/api/identities`/跨镜事件正常。
-- `pytest -q`：29 passed（含 vector store、TCFG、topology、TID、crop、GIM、API）。
+- `pytest -q`：35 passed（含 vector store、TCFG、topology、TID、crop、GIM、API、
+  ReID metrics/splits；torch 相关测试在安装 torch 后运行）。
 
 **M1 待 GPU 验证**：
 
@@ -951,3 +952,21 @@ VL-zsReID/
 - 无 Tier-2 VLM 融合，caption 为空；
 - 同相机冲突已过滤，但跨相机并发同一 ID 仍可能出现（M2 全局约束）；
 - `Dajixiang_link` 存在 many-to-one 歧义，路径级 GT 需要清洗。
+
+---
+
+## 16. 训练模块（检测 + ReID）
+
+| 训练 | 脚本 | 数据 | 产物 |
+|---|---|---|---|
+| 检测 | `scripts/train_detector.py` | `Dajixiang_detect`（YOLO 格式，1fps，2 路） | `runs/detect/site_det/weights/best.pt` |
+| ReID 数据 | `scripts/prepare_reid_data.py` | camera_001 ID-disjoint + link 组件划分 | `data/label/reid_splits/*` |
+| CLIP 特征 | `scripts/extract_clip_features.py` | 4,220 ReID crop + link crop | `reid_features/features.npz` |
+| ReID 头 | `scripts/train_reid.py` | 冻结 CLIP 特征 + ArcFace + triplet + link pair | `runs/reid_head/best.pt` |
+
+- ReID 训练选择 **冻结 CLIP + 小头**：ReID 标注是单相机闭集（315 ID），
+  从头训 CNN 容易过拟合；头同时用 camera_001 ID 分类和 link 跨镜 pair 监督。
+- 推理接入：`embedding.head_checkpoint` 指向 `best.pt`，`ClipEmbedder` 在
+  CLIP 特征后接 ReID 头，再 L2 normalize。
+- 训练细节与命令见 `docs/TRAINING.md`。
+- 实际训练需 AutoDL/GPU；本地只验证了数据划分和 dry-run。

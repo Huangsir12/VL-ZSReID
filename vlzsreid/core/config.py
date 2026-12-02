@@ -50,6 +50,7 @@ class EmbeddingConfig:
     device: str = "auto"
     batch_size: int = 8
     allow_mock: bool = True
+    head_checkpoint: str | None = None
 
 
 @dataclass
@@ -154,6 +155,12 @@ def load_config(path: str | Path) -> AppConfig:
         raise ValueError(f"embedding.backend must be mock|clip|auto, got {embedding.backend!r}")
     if crop.policy not in {"first", "best_after_k", "best_of_track"}:
         raise ValueError(f"crop.policy must be first|best_after_k|best_of_track, got {crop.policy!r}")
+    if embedding.head_checkpoint:
+        head_path = Path(embedding.head_checkpoint)
+        if not head_path.is_absolute():
+            embedding.head_checkpoint = str((path.parent / head_path).resolve())
+    else:
+        embedding.head_checkpoint = None
 
     tracking.classes = [int(c) for c in tracking.classes]
     tracking.max_age = int(tracking.max_age)
