@@ -1,0 +1,69 @@
+{
+  "config": {
+    "embedder": "clip:clip-vit-base-patch32",
+    "dim": 512,
+    "backend": "clip",
+    "time_window_s": 40.0,
+    "exclude_conflicts": false,
+    "positives": 953,
+    "negatives": 2000
+  },
+  "raw_cosine": {
+    "name": "raw_cosine",
+    "positives": 953,
+    "negatives": 2000,
+    "pos_mean": 0.9584,
+    "pos_median": 0.9623,
+    "neg_mean": 0.9081,
+    "neg_median": 0.9193,
+    "auc": 0.9199,
+    "best": {
+      "threshold": 0.9466503858566284,
+      "accuracy": 0.8560785641720284,
+      "tpr": 0.8373557187827911,
+      "fpr": 0.135,
+      "youden": 0.7023557187827911
+    },
+    "tpr_at_fpr_1pct": {
+      "fpr": 0.01,
+      "threshold": 0.963070273399353,
+      "tpr": 0.47639034627492133,
+      "actual_fpr": 0.01
+    },
+    "tpr_at_fpr_5pct": {
+      "fpr": 0.05,
+      "threshold": 0.9554017186164856,
+      "tpr": 0.6977964323189927,
+      "actual_fpr": 0.05
+    }
+  },
+  "time_aware": {
+    "name": "time_aware",
+    "positives": 953,
+    "negatives": 2000,
+    "pos_mean": 0.9584,
+    "pos_median": 0.9623,
+    "neg_mean": 0.9081,
+    "neg_median": 0.9193,
+    "auc": 0.9199,
+    "best": {
+      "threshold": 0.9466503858566284,
+      "accuracy": 0.8560785641720284,
+      "tpr": 0.8373557187827911,
+      "fpr": 0.135,
+      "youden": 0.7023557187827911
+    },
+    "tpr_at_fpr_1pct": {
+      "fpr": 0.01,
+      "threshold": 0.963070273399353,
+      "tpr": 0.47639034627492133,
+      "actual_fpr": 0.01
+    },
+    "tpr_at_fpr_5pct": {
+      "fpr": 0.05,
+      "threshold": 0.9554017186164856,
+      "tpr": 0.6977964323189927,
+      "actual_fpr": 0.05
+    }
+  }
+}
