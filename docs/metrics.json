@@ -1,0 +1,17 @@
+{
+  "val": {
+    "metrics/precision(B)": 0.9174035178197678,
+    "metrics/recall(B)": 0.8879706152433425,
+    "metrics/mAP50(B)": 0.9499992604270697,
+    "metrics/mAP50-95(B)": 0.7758336209699099,
+    "fitness": 0.7758336209699099
+  },
+  "test": {
+    "metrics/precision(B)": 0.930373280966948,
+    "metrics/recall(B)": 0.923936275344046,
+    "metrics/mAP50(B)": 0.9739664879362623,
+    "metrics/mAP50-95(B)": 0.8299526621995957,
+    "fitness": 0.8299526621995957
+  },
+  "export": "/root/autodl-tmp/VL-ZSReID/VL-ZSReID/runs/detect/runs/detect/site_det/weights/best.onnx"
+}
