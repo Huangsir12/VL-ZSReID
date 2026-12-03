@@ -7,28 +7,28 @@ from vlzsreid.core.config import load_config
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_load_demo_config():
-    cfg = load_config(ROOT / "configs" / "demo.yaml")
-    assert len(cfg.cameras) == 3
-    assert cfg.tracking.backend == "synthetic"
-    assert cfg.runtime.target_fps == 15
-    assert cfg.cameras[0].camera_id == "cam_01"
-    assert cfg.cameras[0].is_synthetic
-
-
-def test_load_video_config_resolves_relative_paths():
-    cfg = load_config(ROOT / "configs" / "demo_videos.yaml")
-    assert len(cfg.cameras) == 2
-    for camera in cfg.cameras:
-        assert Path(camera.source).is_absolute()
-        assert camera.source.endswith(".mp4")
-
-
-def test_load_site6_embedding_offline_options():
+def test_load_site6_base_config():
     cfg = load_config(ROOT / "configs" / "site6.yaml")
+    assert cfg.tracking.detector == "yolo11n.pt"
+    assert cfg.embedding.head_checkpoint is None
+    assert cfg.embedding.allow_mock is True
     assert cfg.embedding.use_safetensors is False
     assert cfg.dashboard.snapshot_fps == 3
+    assert cfg.dashboard.port == 6006
     assert cfg.gim.enabled is True
+    assert cfg.gim.tau_accept == pytest.approx(0.78)
+
+
+def test_load_site6_trained_config():
+    cfg = load_config(ROOT / "configs" / "site6_trained.yaml")
+    assert "site_det" in cfg.tracking.detector
+    assert cfg.embedding.backend == "clip"
+    assert cfg.embedding.allow_mock is False
+    assert cfg.embedding.head_checkpoint is not None
+    assert Path(cfg.embedding.head_checkpoint).name == "best.pt"
+    assert "reid_head" in cfg.embedding.head_checkpoint
+    assert cfg.dashboard.port == 6007
+    assert cfg.gim.tau_accept == pytest.approx(0.90)
 
 
 def test_duplicate_camera_ids_rejected(tmp_path):

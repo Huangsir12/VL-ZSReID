@@ -45,22 +45,15 @@ edge hardware deployment.
 
 ---
 
-## Quickstart (no videos, no model weights)
+## Quickstart: 6-camera site
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python -m vlzsreid.cli.run_demo --config configs/demo.yaml
-```
+The repo contains the provided videos under `data/demo/` and two M1 configs
+(straight-line topology, camera order 00..05):
 
-Open <http://localhost:6006>. Three synthetic cameras should appear with moving
-people, boxes and local track IDs. M0 demo keeps GIM disabled.
-
-## Run M1 on the 6-camera site
-
-The repo contains the provided videos under `data/demo/` and the M1 config
-`configs/site6.yaml` (straight-line topology, camera order 00..05).
+| Config | Models | Port |
+|---|---|---|
+| `configs/site6.yaml` | pretrained `yolo11n.pt` + zero-shot CLIP | 6006 |
+| `configs/site6_trained.yaml` | fine-tuned detector + ReID head | 6007 |
 
 ```bash
 # AutoDL / GPU box
@@ -71,8 +64,18 @@ export HF_HOME=/root/autodl-tmp/hf
 # export HF_ENDPOINT=https://hf-mirror.com
 # If Xet download stalls, disable it:
 # export HF_HUB_DISABLE_XET=1
+
+# baseline (untrained)
 python -m vlzsreid.cli.run_demo --config configs/site6.yaml --host 0.0.0.0 --port 6006
+
+# trained run (separate shell; uses the detector + ReID head paths in the config)
+python -m vlzsreid.cli.run_demo --config configs/site6_trained.yaml --host 0.0.0.0 --port 6007
 ```
+
+For side-by-side comparison, run both with `--target-fps 3` to reduce GPU/CPU
+load; otherwise run them sequentially and compare screenshots/events.
+`site6_trained.yaml` uses `embedding.allow_mock: false`, so it fails fast if the
+ReID head or CLIP cache is unavailable instead of silently falling back.
 
 Then forward the port:
 
@@ -209,7 +212,7 @@ Verified in the current CPU-only WSL session:
   emitted.
 - Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
   `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
-- API smoke tests and unit tests: **36 passed**.
+- API smoke tests and unit tests: **35 passed**.
 
 Not yet executed in this session:
 
@@ -298,7 +301,7 @@ vlzsreid/
 ├── api/         FastAPI + MJPEG + WebSocket
 ├── dashboard/   static HTML/CSS/JS
 └── cli/         run_demo
-configs/         demo, video replay, 6-camera site config
+configs/         6-camera baseline and trained configs
 scripts/         audit, link eval, data prep, detector/ReID training, synthetic videos
 tests/           unit + API tests
 docs/            architecture, data audit, training guide

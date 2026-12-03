@@ -1,0 +1,110 @@
+# M1 trained: 6-camera straight-line topology, fine-tuned detector + ReID head.
+# Use configs/site6.yaml as the untrained/zero-shot baseline.
+# Run either config on port 6006; this one defaults to 6007 for side-by-side comparison.
+# Camera order follows the video filenames 00..05; adjust if the physical layout differs.
+runtime:
+  device: auto
+  target_fps: 5
+  loop: false
+  synthetic_fallback: false
+  frame_skip: true
+
+tracking:
+  backend: auto             # YOLO11n + ByteTrack on AutoDL; motion fallback locally
+  # Trained detector (relative to the project root / your cwd).
+  # Absolute path on AutoDL:
+  # /root/autodl-tmp/VL-ZSReID/VL-ZSReID/runs/detect/runs/detect/site_det/weights/best.pt
+  detector: runs/detect/runs/detect/site_det/weights/best.pt
+  tracker: bytetrack.yaml
+  conf: 0.35
+  iou: 0.3
+  classes: [0]
+  max_age: 30
+
+embedding:
+  backend: clip             # trained config: require real CLIP, no mock fallback
+  model: openai/clip-vit-base-patch32
+  device: auto
+  batch_size: 8
+  allow_mock: false
+  # Current HF cache has pytorch_model.bin but not model.safetensors.
+  # transformers>=5 prefers safetensors, so force the bin to avoid re-downloading.
+  use_safetensors: false
+  # For a fully offline run with a complete cache, set:
+  # local_files_only: true
+  # Trained ReID head from scripts/train_reid.py; resolved relative to configs/.
+  head_checkpoint: runs/reid_head/best.pt
+
+crop:
+  policy: best_after_k
+  k: 5
+  margin: 0.08
+  min_size: 32
+
+topology:
+  enabled: true
+  auto_line: true
+  line_distance_m: 10.0
+  line_time_min: -40.0     # adjacent cameras overlap; allow simultaneous appearances
+  line_time_max: 40.0
+  line_sigma_s: 20.0
+  unknown_max_gap_s: 300.0
+  unknown_sigma_s: 60.0
+  same_camera_max_gap_s: 120.0
+  mu_s: 10.0               # adjacent camera distance is 10m; no spatial penalty there
+  sigma_s: 5.0
+  time_slack_s: 30.0       # tolerate asynchronous worker processing
+
+gim:
+  enabled: true
+  candidate_k: 64
+  # Head link-pair operating points (4-crop tracklet eval):
+  #   FPR~1%: tau=0.932 / TPR~0.77
+  #   FPR~5%: tau=0.918 / TPR~0.91
+  #   Youden: tau=0.911 / TPR~0.94 / FPR~7.3%
+  # Online GIM uses 1 crop, so start at 0.90 and calibrate with:
+  #   scripts/eval_link_pairs --head-checkpoint runs/reid_head/best.pt --max-crops-per-tracklet 1
+  tau_accept: 0.90
+  tau_uncertain: 0.86
+  tau_new: 0.80
+  margin: 0.02
+  identity_ttl_s: 900
+  ema_alpha: 0.8
+  max_time_gap_s: 300
+  allow_concurrent_cameras: true
+  score_mode: appearance_kernel
+  name_prefix: "P"
+
+dashboard:
+  host: 0.0.0.0
+  port: 6007
+  tile_fps: 6
+  snapshot_fps: 3        # browser uses short snapshot requests, not 6 long MJPEG connections
+  jpeg_quality: 82
+  title: "VL-ZSReID · M1 trained"
+
+cameras:
+  - id: cam_01
+    source: ../data/demo/00_2025_07_02_14_28_04_649~1.mp4
+    location: [0.0, 0.0]
+    time_offset: 1.677
+  - id: cam_02
+    source: ../data/demo/01_2025_07_02_14_28_03_290.mp4
+    location: [10.0, 0.0]
+    time_offset: 0.318
+  - id: cam_03
+    source: ../data/demo/02_2025_07_02_14_28_04_915.mp4
+    location: [20.0, 0.0]
+    time_offset: 1.943
+  - id: cam_04
+    source: ../data/demo/03_2025_07_02_14_28_04_650.mp4
+    location: [30.0, 0.0]
+    time_offset: 1.678
+  - id: cam_05
+    source: ../data/demo/04_2025_07_02_14_28_04_758.mp4
+    location: [40.0, 0.0]
+    time_offset: 1.786
+  - id: cam_06
+    source: ../data/demo/05_2025_07_02_14_28_02_972.mp4
+    location: [50.0, 0.0]
+    time_offset: 0.0

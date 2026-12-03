@@ -936,7 +936,7 @@ VL-zsReID/
 
 - 6 路视频回放：每路局部 track ID；新轨迹进入 GIM 后获得全局 ID；
   身份面板/`/api/identities`/跨镜事件正常。
-- `pytest -q`：36 passed（含 vector store、TCFG、topology、TID、crop、GIM、API、
+- `pytest -q`：35 passed（含 vector store、TCFG、topology、TID、crop、GIM、API、
   ReID metrics/splits；torch 相关测试在安装 torch 后运行）。
 
 **M1 待 GPU 验证**：
