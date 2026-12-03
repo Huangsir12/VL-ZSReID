@@ -150,10 +150,8 @@ h1 { font-size: 20px; margin: 0; letter-spacing: 0.2px; }
 }
 
 .camera-card img.cam-stream {
-  opacity: 0.25;
-  transition: opacity 0.2s ease;
+  opacity: 1;
 }
-.camera-card img.cam-stream.loaded { opacity: 1; }
 
 .cam-loading {
   position: absolute;
@@ -193,6 +191,13 @@ h1 { font-size: 20px; margin: 0; letter-spacing: 0.2px; }
   font-size: 12px;
   padding: 16px;
   text-align: center;
+}
+
+/* The author display:grid above overrides the UA [hidden] rule; this overlay
+   was covering every camera tile with 86% black. Keep it hidden until an
+   actual error sets hidden=false. */
+.camera-error[hidden] {
+  display: none;
 }
 
 .side { display: flex; flex-direction: column; gap: 16px; min-height: 0; }
