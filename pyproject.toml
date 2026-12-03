@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 full = [
   "ultralytics>=8.3.0",
-  "transformers>=4.49,<5.0",
+  "transformers>=4.49,<6.0",
   "Pillow>=10.0",
 ]
 dev = [

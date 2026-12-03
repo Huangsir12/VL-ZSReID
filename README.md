@@ -140,6 +140,7 @@ python -m scripts.train_detector \
 python -m scripts.prepare_reid_data
 python -m scripts.extract_clip_features \
   --backend clip --device cuda --batch-size 32 \
+  --use-safetensors false --local-files-only \
   --out-dir data/label/reid_features --name features
 python -m scripts.train_reid \
   --features data/label/reid_features/features.npz \
@@ -208,7 +209,7 @@ Verified in the current CPU-only WSL session:
   emitted.
 - Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
   `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
-- API smoke tests and unit tests: **35 passed**.
+- API smoke tests and unit tests: **36 passed**.
 
 Not yet executed in this session:
 
@@ -219,6 +220,42 @@ Not yet executed in this session:
 - Actual detector/ReID training needs a GPU; run the commands in
   `docs/TRAINING.md` on AutoDL.
 - VLM/ACG Tier-2 is M3.
+
+## Troubleshooting: transformers 5.x re-downloads `model.safetensors`
+
+transformers 5.x prefers `model.safetensors` for a **repo id** even when
+`pytorch_model.bin` is already cached; it only falls back to `.bin` if the
+safetensors lookup returns nothing. If your cache only has
+`pytorch_model.bin`/`flax_model.msgpack`/`tf_model.h5`, either force `.bin` or
+point `--model` at the local snapshot directory:
+
+```bash
+export HF_HOME=/root/autodl-tmp/hf
+MODEL_ROOT=$HF_HOME/hub/models--openai--clip-vit-base-patch32
+SNAP=$MODEL_ROOT/snapshots/$(cat "$MODEL_ROOT/refs/main")
+ls -lah "$SNAP"
+
+python -m scripts.extract_clip_features \
+  --backend clip --model "$SNAP" \
+  --use-safetensors false --local-files-only \
+  --device cuda --batch-size 32 \
+  --out-dir data/label/reid_features --name features
+```
+
+Or keep the repo id and force the bin from cache:
+
+```bash
+export HF_HOME=/root/autodl-tmp/hf
+python -m scripts.extract_clip_features \
+  --backend clip --model openai/clip-vit-base-patch32 \
+  --use-safetensors false --local-files-only \
+  --device cuda --batch-size 32 \
+  --out-dir data/label/reid_features --name features
+```
+
+`configs/site6.yaml` already sets `embedding.use_safetensors: false` for the
+current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
+`HF_XET_HIGH_PERFORMANCE=1`, or `HF_HUB_DISABLE_XET=1` if Xet downloads stall.
 
 ## Troubleshooting: black camera tiles
 

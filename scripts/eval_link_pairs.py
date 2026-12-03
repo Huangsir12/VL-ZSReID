@@ -290,6 +290,8 @@ def main() -> int:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--head-checkpoint", default=None, help="Optional trained ReID head for CLIP features")
+    parser.add_argument("--use-safetensors", default="auto", choices=["auto", "true", "false"])
+    parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--fps", type=float, default=25.0)
     parser.add_argument("--time-window", type=float, default=40.0)
     parser.add_argument("--max-positives", type=int, default=1000)
@@ -326,6 +328,7 @@ def main() -> int:
         seed=args.seed,
     )
     print(f"tracklets={len(tracklets)} positives={len(positives)} negatives={len(negatives)}")
+    use_safetensors = None if args.use_safetensors == "auto" else args.use_safetensors == "true"
 
     keys = sorted({item["a"] for item in positives + negatives} | {item["b"] for item in positives + negatives})
     embedder = build_embedder(
@@ -336,6 +339,8 @@ def main() -> int:
             batch_size=args.batch_size,
             allow_mock=True,
             head_checkpoint=args.head_checkpoint,
+            use_safetensors=use_safetensors,
+            local_files_only=args.local_files_only,
         )
     )
     print(f"embedder={embedder.name} dim={embedder.dim}")

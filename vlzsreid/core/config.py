@@ -52,6 +52,10 @@ class EmbeddingConfig:
     batch_size: int = 8
     allow_mock: bool = True
     head_checkpoint: str | None = None
+    # transformers>=5 prefers model.safetensors for repo ids; set False when the
+    # local cache only has pytorch_model.bin.
+    use_safetensors: bool | None = None
+    local_files_only: bool = False
 
 
 @dataclass
@@ -154,6 +158,16 @@ def load_config(path: str | Path) -> AppConfig:
 
     if embedding.backend not in {"mock", "clip", "auto"}:
         raise ValueError(f"embedding.backend must be mock|clip|auto, got {embedding.backend!r}")
+    if isinstance(embedding.use_safetensors, str):
+        value = embedding.use_safetensors.strip().lower()
+        if value in {"auto", "none", "null"}:
+            embedding.use_safetensors = None
+        elif value in {"true", "1", "yes"}:
+            embedding.use_safetensors = True
+        elif value in {"false", "0", "no"}:
+            embedding.use_safetensors = False
+        else:
+            raise ValueError(f"embedding.use_safetensors must be auto/true/false, got {embedding.use_safetensors!r}")
     if crop.policy not in {"first", "best_after_k", "best_of_track"}:
         raise ValueError(f"crop.policy must be first|best_after_k|best_of_track, got {crop.policy!r}")
     if embedding.head_checkpoint:

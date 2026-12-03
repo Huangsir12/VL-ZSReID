@@ -23,6 +23,11 @@ embedding:
   device: auto
   batch_size: 8
   allow_mock: true
+  # Current HF cache has pytorch_model.bin but not model.safetensors.
+  # transformers>=5 prefers safetensors, so force the bin to avoid re-downloading.
+  use_safetensors: false
+  # For a fully offline run with a complete cache, set:
+  # local_files_only: true
   # After `scripts/train_reid.py`, enable the site-adapted head:
   # head_checkpoint: ../runs/reid_head/best.pt   # resolved relative to this config
 

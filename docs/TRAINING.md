@@ -86,10 +86,15 @@ python -m scripts.prepare_reid_data
 ```bash
 python -m scripts.extract_clip_features \
   --backend clip --model openai/clip-vit-base-patch32 \
+  --use-safetensors false --local-files-only \
   --device cuda --batch-size 32 \
   --out-dir data/label/reid_features --name features
 ```
 
+- 如果缓存里只有 `pytorch_model.bin`、没有 `model.safetensors`，必须加
+  `--use-safetensors false`；否则 transformers 5.x 会优先尝试下载
+  `model.safetensors`。也可以把 `--model` 直接指向本地 snapshot 目录。
+- 确保 `HF_HOME` 指向模型缓存，例如 `export HF_HOME=/root/autodl-tmp/hf`。
 - 输出 `data/label/reid_features/features.npz`（路径 + 512-d 特征）。
 - 如果只是本地冒烟：`--backend mock --max-images 200`；mock 特征不能用于真实精度。
 

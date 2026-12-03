@@ -59,6 +59,8 @@ def build_embedder(config: EmbeddingConfig) -> Embedder:
             device=config.device,
             batch_size=config.batch_size,
             head_checkpoint=config.head_checkpoint,
+            use_safetensors=config.use_safetensors,
+            local_files_only=config.local_files_only,
         )
         logger.info("embedding backend=%s dim=%d device=%s", embedder.name, embedder.dim, embedder.device)
         return embedder

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 
 import cv2
@@ -18,6 +19,8 @@ class ClipEmbedder:
         device: str = "auto",
         batch_size: int = 8,
         head_checkpoint: str | None = None,
+        use_safetensors: bool | None = None,
+        local_files_only: bool = False,
     ):
         import torch  # lazy optional dependency
         from PIL import Image
@@ -35,8 +38,25 @@ class ClipEmbedder:
             device = "cpu"
         self.device = device
 
-        self._model = CLIPModel.from_pretrained(model_name).to(device).eval()
-        self._processor = CLIPProcessor.from_pretrained(model_name)
+        is_local = os.path.isdir(model_name)
+        if is_local:
+            local_files_only = True
+            has_safe = os.path.isfile(os.path.join(model_name, "model.safetensors"))
+            has_bin = os.path.isfile(os.path.join(model_name, "pytorch_model.bin"))
+            if use_safetensors is None and not has_safe and has_bin:
+                use_safetensors = False
+        model_kwargs = {"local_files_only": bool(local_files_only)}
+        if use_safetensors is not None:
+            model_kwargs["use_safetensors"] = bool(use_safetensors)
+        logger.info(
+            "Loading CLIP model=%s local_dir=%s local_files_only=%s use_safetensors=%s",
+            model_name,
+            is_local,
+            local_files_only,
+            use_safetensors,
+        )
+        self._model = CLIPModel.from_pretrained(model_name, **model_kwargs).to(device).eval()
+        self._processor = CLIPProcessor.from_pretrained(model_name, local_files_only=bool(local_files_only))
         self.dim = int(self._model.config.projection_dim)
         self._head = None
         if head_checkpoint:

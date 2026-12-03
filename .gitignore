@@ -10,3 +10,5 @@ data/
 *.jpeg
 *.sqlite
 *.faiss
+*.ipynb_checkpoints
+*.pt

@@ -24,6 +24,13 @@ def test_load_video_config_resolves_relative_paths():
         assert camera.source.endswith(".mp4")
 
 
+def test_load_site6_embedding_offline_options():
+    cfg = load_config(ROOT / "configs" / "site6.yaml")
+    assert cfg.embedding.use_safetensors is False
+    assert cfg.dashboard.snapshot_fps == 3
+    assert cfg.gim.enabled is True
+
+
 def test_duplicate_camera_ids_rejected(tmp_path):
     cfg_path = tmp_path / "bad.yaml"
     cfg_path.write_text(

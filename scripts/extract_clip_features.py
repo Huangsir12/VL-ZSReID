@@ -68,9 +68,14 @@ def main() -> int:
     parser.add_argument("--model", default="openai/clip-vit-base-patch32")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--use-safetensors", default="auto", choices=["auto", "true", "false"])
+    parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--max-images", type=int, default=0)
     parser.add_argument("--name", default="features")
     args = parser.parse_args()
+    use_safetensors = (
+        None if args.use_safetensors == "auto" else args.use_safetensors == "true"
+    )
 
     paths = collect_paths([Path(p) for p in args.manifests], [Path(p) for p in args.pair_files])
     if args.max_images:
@@ -84,6 +89,8 @@ def main() -> int:
             device=args.device,
             batch_size=args.batch_size,
             allow_mock=True,
+            use_safetensors=use_safetensors,
+            local_files_only=args.local_files_only,
         )
     )
     print(f"embedder={embedder.name} dim={embedder.dim}")

@@ -6,7 +6,7 @@
 ultralytics>=8.3.0
 
 # M1: CLIP fast path (transformers CLIPModel / CLIPProcessor)
-transformers>=4.49,<5.0
+transformers>=4.49,<6.0
 Pillow>=10.0
 
 # M3 (VLM slow path) will add:
