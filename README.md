@@ -220,6 +220,24 @@ Not yet executed in this session:
   `docs/TRAINING.md` on AutoDL.
 - VLM/ACG Tier-2 is M3.
 
+## Troubleshooting: black camera tiles
+
+- If a tile is black and shows the camera id as text, the `<img>` failed to
+  load. This is usually the browser's ~6 HTTP/1.1 connections-per-host limit
+  when six MJPEG streams are open. The current dashboard uses short snapshot
+  requests (3 fps) instead; hard-refresh (`Ctrl+F5`) after updating the static
+  files.
+- Test the server directly:
+  ```bash
+  curl -o /tmp/cam.jpg http://127.0.0.1:6006/snapshot/cam_01.jpg
+  # or open http://127.0.0.1:6006/video/cam_01.mjpg in a single tab
+  ```
+- If the snapshot is black while metrics/tracks are updating, the source frame
+  itself is dark/black; check the original video at that timestamp.
+- If `/snapshot/...` returns 404, the worker has not produced a frame yet
+  (model loading, wrong source path, or camera error). Check the server log and
+  `/api/cameras` `error` field.
+
 ## Tests
 
 ```bash
@@ -258,7 +276,10 @@ docs/            architecture, data audit, training guide
 - `Dajixiang_link` has ambiguous many-to-one mappings; the offline evaluator
   filters by time consistency and can exclude conflicts, but path-level GT still
   needs cleaning.
-- MJPEG uses one HTTP connection per camera; browsers limit concurrent
-  connections per host. 6 tiles are okay; larger walls need JPEG-over-WS/WebRTC.
+- The dashboard uses **snapshot polling** (`/snapshot/{camera}.jpg` at
+  `dashboard.snapshot_fps`, default 3) instead of 6 long-lived MJPEG
+  connections. This avoids the browser's ~6 HTTP/1.1 connections-per-host limit
+  that leaves some tiles black (`alt` text visible). Each tile also has an
+  `MJPEG` link for viewing one stream directly.
 - Camera order/time offsets in `configs/site6.yaml` assume videos 00..05 map to
   cam_01..cam_06 in a straight line; adjust if the physical layout differs.

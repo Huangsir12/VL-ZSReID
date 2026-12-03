@@ -39,6 +39,7 @@ class DashboardConfig:
     host: str = "0.0.0.0"
     port: int = 6006
     tile_fps: float = 10.0
+    snapshot_fps: float = 3.0
     jpeg_quality: int = 80
     title: str = "VL-ZSReID"
 

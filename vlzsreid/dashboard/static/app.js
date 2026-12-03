@@ -8,6 +8,8 @@ const state = {
   ws: null,
   wsConnected: false,
   reconnectTimer: null,
+  snapshotFps: 3,
+  snapshotTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -74,8 +76,10 @@ function renderCameras(cameras) {
           <span class="cam-dot"></span>
           <span class="cam-id">${escapeHtml(cam.camera_id)}</span>
           <span class="badge">${escapeHtml(cam.backend || "waiting")}</span>
+          <a class="mjpeg-link" href="/video/${encodeURIComponent(cam.camera_id)}.mjpg" target="_blank" rel="noopener">MJPEG</a>
         </div>
-        <img alt="${escapeHtml(cam.camera_id)}" src="/video/${encodeURIComponent(cam.camera_id)}.mjpg?t=${Date.now()}" />
+        <img class="cam-stream" alt="" />
+        <div class="cam-loading">connecting…</div>
         <div class="camera-foot">
           <span class="cam-fps">-- fps</span>
           <span class="cam-tracks">-- tracks</span>
@@ -115,6 +119,43 @@ function renderCameras(cameras) {
       }
     }
   }
+}
+
+function refreshCameraSnapshot(cameraId) {
+  const card = state.cameraEls.get(cameraId);
+  if (!card) return;
+  const img = card.querySelector("img.cam-stream");
+  if (!img || img.dataset.loading === "1") return;
+  img.dataset.loading = "1";
+  card.dataset.lastSnapshot = String(Date.now());
+
+  const loader = new Image();
+  loader.onload = () => {
+    img.src = loader.src;
+    img.classList.add("loaded");
+    img.dataset.loading = "0";
+    const placeholder = card.querySelector(".cam-loading");
+    if (placeholder) placeholder.remove();
+  };
+  loader.onerror = () => {
+    img.dataset.loading = "0";
+  };
+  loader.src = `/snapshot/${encodeURIComponent(cameraId)}.jpg?t=${Date.now()}`;
+}
+
+function startSnapshotPolling() {
+  if (state.snapshotTimer) return;
+  state.snapshotTimer = setInterval(() => {
+    const now = Date.now();
+    const fps = Math.max(1, Number(state.snapshotFps) || 3);
+    const minGap = 1000 / fps;
+    for (const cam of state.cameras) {
+      const card = state.cameraEls.get(cam.camera_id);
+      if (!card) continue;
+      const last = Number(card.dataset.lastSnapshot || 0);
+      if (now - last >= minGap) refreshCameraSnapshot(cam.camera_id);
+    }
+  }, 200);
 }
 
 function renderMetrics(metrics) {
@@ -255,6 +296,7 @@ function applySnapshot(data) {
     setText("page-title", data.title);
     document.title = data.title;
   }
+  if (data.snapshot_fps) state.snapshotFps = Number(data.snapshot_fps) || state.snapshotFps;
   if (data.cameras) renderCameras(data.cameras);
   if (data.tracks) renderTracks(data.tracks);
   if (data.identities) renderIdentities(data.identities);
@@ -332,6 +374,7 @@ async function init() {
     setStatus("offline", "offline");
   }
   connectWebSocket();
+  startSnapshotPolling();
   setInterval(pollFallback, 2000);
   pollFallback();
 }

@@ -415,6 +415,8 @@ class Orchestrator:
             "metrics": self.metrics_snapshot(),
             "topology": self.topology.describe() if self.topology is not None else [],
             "embedder": self.embedder.name if self.embedder is not None else None,
+            "tile_fps": self.config.dashboard.tile_fps,
+            "snapshot_fps": self.config.dashboard.snapshot_fps,
             "title": self.config.dashboard.title,
         }
 
