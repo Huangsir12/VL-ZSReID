@@ -161,6 +161,11 @@ class UltralyticsBackend:
         self._model = YOLO(tracking.detector)
         if self._device and self._device != "cpu":
             self._model.to(self._device)
+        logger.info(
+            "ultralytics loaded model=%s device=%s",
+            tracking.detector,
+            getattr(self._model, "device", "auto"),
+        )
 
     def process(self, frame: Frame) -> list[TrackObservation]:
         kwargs = {

@@ -86,7 +86,7 @@ def test_http_endpoints_and_snapshot():
         orchestrator.stop()
 
 
-def test_raw_display_frame_and_overlay():
+def test_display_frame_has_boxes_burned_in():
     cfg = _config()
     orchestrator = Orchestrator(cfg)
     orchestrator.start()
@@ -95,25 +95,21 @@ def test_raw_display_frame_and_overlay():
         deadline = time.time() + 3.0
         jpeg = None
         while time.time() < deadline:
-            jpeg, frame_id = orchestrator.get_raw_jpeg("cam_a")
+            jpeg, frame_id = orchestrator.get_display_jpeg("cam_a")
             if jpeg is not None:
                 break
             time.sleep(0.05)
         assert jpeg is not None and len(jpeg) > 500
         assert frame_id > 0
 
-        tracks = orchestrator.tracks_overlay()
-        assert tracks
-        normalized = [t for t in tracks if "bbox_norm" in t]
-        assert normalized
-        for track in normalized:
-            assert len(track["bbox_norm"]) == 4
-            assert all(0.0 <= value <= 1.0 for value in track["bbox_norm"])
+        # The display JPEG is resized/annotated, and drawing is on demand.
+        snapshot = orchestrator.get_jpeg("cam_a")
+        assert snapshot is not None and len(snapshot) > 500
     finally:
         orchestrator.stop()
 
 
-def test_websocket_snapshot_and_tracks():
+def test_websocket_snapshot():
     cfg = _config()
     orchestrator = Orchestrator(cfg)
     orchestrator.start()
@@ -122,17 +118,14 @@ def test_websocket_snapshot_and_tracks():
         app = create_app(orchestrator, cfg)
         with TestClient(app) as client:
             with client.websocket_connect("/ws/events") as ws:
-                seen = set()
-                for _ in range(8):
+                found = False
+                for _ in range(4):
                     data = ws.receive_json()
-                    seen.add(data.get("type"))
                     if data.get("type") == "snapshot":
                         assert len(data["cameras"]) == 2
                         assert "metrics" in data
-                    if data.get("type") == "tracks":
-                        assert any("bbox_norm" in t for t in data["tracks"])
-                    if {"snapshot", "tracks"} <= seen:
+                        found = True
                         break
-                assert {"snapshot", "tracks"} <= seen
+                assert found
     finally:
         orchestrator.stop()

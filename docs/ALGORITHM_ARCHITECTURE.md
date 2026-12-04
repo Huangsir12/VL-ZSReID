@@ -500,7 +500,7 @@ S = cosine(e_q, e_i)
 
 ### 3.13 实时调度与背压
 
-- 每路有界队列；按目标 FPS 处理（默认 5–10 FPS；跟踪可在 10–15 FPS）。
+- 每路有界队列；常规 5–10 FPS，站场 GPU 验证配置提高到 25 FPS（跟踪与显示一致）。
 - 快路径优先：CLIP/GIM 帧优先；VLM 队列独立、有界、可丢旧。
 - 批处理：CLIP batch 8–32；VLM batch 1–4（视显存）。
 - GPU 共享：YOLO/CLIP 顺序执行或 CUDA stream；VLM 异步；监控 VRAM。
@@ -541,22 +541,25 @@ S = cosine(e_q, e_i)
 
 ### 4.2 功能
 
-- **视频网格**：启动后 6 路全部跟踪，但默认只显示 `cam_01`；右侧“Tracking cameras”列出所有相机的状态、检测 FPS、活跃/累计 track 数，点击相机最多选择 2 路显示。
+- **视频网格**：启动后 6 路全部跟踪，默认上下排布显示 `cam_01` + `cam_02`；右侧“Tracking cameras”列出所有相机的状态、检测 FPS、活跃/累计 track 数。
   - 绿：confirmed；黄：confirming；灰：new/unknown。
-  - 选中相机显示原始画面流；未选中相机仍在后台检测/跟踪，只是不传输画面。
-- **双速率显示链路**：检测/跟踪固定 5 FPS（跨帧处理最新帧），显示链路用原始帧 20 FPS；bbox 通过 5 Hz WebSocket 下发，浏览器 canvas 对相邻观测做线性插值/保持，视觉上 20 FPS 平滑移动，代价约一个观测周期（~200ms）的框延迟。
+  - 已选 2 路时点击第 3 路，替换最早选中的一路（FIFO）；点击已选相机可移除。
+  - 未选中相机仍在后台检测/跟踪，只是不传输画面。
+- **25 FPS 跟踪 + 25 FPS 显示**：检测/跟踪线程按 `runtime.target_fps=25` 处理最新帧；选中相机按 `display_fps=25` 发送最新原始帧，服务端把最新 bbox 直接画进同一张 JPEG。
+  - 框和画面来自同一帧，不存在浏览器缓冲导致的“框跑到人前面”问题；代价是检测链路本身约 1–2 帧延迟（框略落后，不会超前）。
 - **跨镜匹配事件流**：时间、源相机/track、目标 ID、分数分项、延迟。
 - **身份列表**：全局 ID、最近相机、相机访问序列、观测数、置信度、状态。
-- **指标**：检测 FPS 与显示 FPS 分开显示（显示 FPS 由原始 MJPEG 实际发送帧率测量）、活跃 track、全局 ID 数、confirming 数、累计帧数、uptime。
+- **指标**：检测 FPS 与显示 FPS 分开显示（显示 FPS 由 MJPEG 实际发送帧率测量）、活跃 track、全局 ID 数、confirming 数、累计帧数、uptime。
 - **人工操作（M2）**：merge/split、暂停/继续、切换回放/实时。
 
 ### 4.3 技术实现
 
 - FastAPI + WebSocket；静态 HTML/JS（无构建步骤）。
-- 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”，一个检测线程按 `runtime.target_fps`（5 FPS）取最新帧跑 YOLO+ByteTrack+ReID/GIM；二者解耦，检测慢不会拖慢显示。
-- 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=20`、`display_width=960`，按需 JPEG 编码），原始画面不含框；浏览器 `<canvas>` 叠加框和全局 ID。
-- 叠加：WS `tracks` 消息 5 Hz 下发归一化 bbox，前端在相邻消息间线性插值；服务端 `/video/{camera}.mjpg` 仍保留 5 FPS 烧框流，便于录屏和排障。
-- 指标：内存计数器 + `/api/snapshot`；原始流实际帧率在 MJPEG 生成器中按 1s 窗口统计，闲置 2s 后归零。
+- 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”，一个检测线程按 `runtime.target_fps=25` 取最新帧跑 YOLO+ByteTrack+ReID/GIM；二者解耦，检测慢只会让框更新变慢，不会拖慢视频。
+- Reader 用绝对墙钟进度控制解码节奏；落后时不再 sleep，直接读下一帧追上来，避免累计慢放。
+- 检测线程不再编码 1440p 烧框 JPEG，避免 25 FPS × 6 路时把 CPU 吃满；`/snapshot`、`/video` 改为按需绘制/编码。
+- 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=25`、`display_width=960`），服务端在缩放后的原始帧上画最新 bbox 和全局 ID，再编码；画面与框天然对齐。
+- 显示流实际发送帧率在 MJPEG 生成器中按 1s 窗口统计，闲置 2s 后归零；检测 FPS 由检测线程 EMA 统计。
 - 延迟：事件携带 `latency_ms`，Dashboard 画 CDF/时间序列（M2）。
 
 ---
@@ -583,9 +586,9 @@ S = cosine(e_q, e_i)
 | POST | `/api/query` | 以图/ID 查询 top-k |
 | POST | `/api/identities/{id}/merge` | 人工合并 |
 | POST | `/api/identities/{id}/split` | 人工拆分 |
-| GET | `/video/{camera_id}.mjpg` | 服务端烧框 MJPEG 流（5 FPS 检测结果） |
-| GET | `/rawvideo/{camera_id}.mjpg` | 原始帧 MJPEG 流（20 FPS，选中相机） |
-| WS | `/ws/events` | 实时事件 + 5 Hz tracks + 1 Hz snapshot |
+| GET | `/video/{camera_id}.mjpg` | 服务端烧框 MJPEG 流（`tile_fps`，排障/录屏） |
+| GET | `/rawvideo/{camera_id}.mjpg` | 最新帧 + 烧框 MJPEG 流（`display_fps=25`，选中相机） |
+| WS | `/ws/events` | 实时事件 + 1 Hz snapshot |
 | GET | `/metrics` | 指标 |
 
 ### 5.3 配置示例
@@ -593,7 +596,7 @@ S = cosine(e_q, e_i)
 ```yaml
 runtime:
   device: cuda
-  target_fps: 10
+  target_fps: 25
   frame_queue: 8
   clip_batch: 16
   vlm_queue: 32
@@ -660,7 +663,7 @@ dashboard:
   host: 0.0.0.0
   port: 6006
   tile_fps: 6                  # 服务端烧框 MJPEG（排障/录屏）
-  display_fps: 20              # 选中相机原始帧流目标帧率
+  display_fps: 25              # 选中相机显示流目标帧率
   display_width: 960           # 原始帧下采样宽度
   display_quality: 80
 ```
@@ -939,10 +942,10 @@ VL-zsReID/
 
 - 6 路视频回放：每路局部 track ID；新轨迹进入 GIM 后获得全局 ID；
   身份面板/`/api/identities`/跨镜事件正常。
-- 双速率显示：后台 6 路检测/跟踪；前端初始只显示 cam_01，可任选最多 2 路；
-  选中相机走 `/rawvideo` 20 FPS 目标流，5 Hz `tracks` 消息 + canvas 插值，
-  1 Hz snapshot 同步相机/身份/指标。CPU-only motion fallback 实测约
-  13 FPS 显示 / 3 FPS 检测（CPU 饱和）；GPU/YOLO 为部署路径。
+- 25 FPS 跟踪/显示：后台 6 路检测/跟踪；前端初始上下显示 cam_01 + cam_02，
+  点击其他相机替换最早选中视图；`/rawvideo` 按 25 FPS 发送最新帧并烧框，
+  1 Hz snapshot 同步相机/身份/指标。合成 6 路实测显示流 25.0 FPS；
+  CPU-only motion fallback 在真实 6 路上会饱和，GPU/YOLO 为部署路径。
 - `pytest -q`：35 passed, 1 skipped（含 vector store、TCFG、topology、TID、
   crop、GIM、API、raw 流/overlay；torch 相关测试在安装 torch 后运行）。
 

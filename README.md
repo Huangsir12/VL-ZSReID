@@ -23,9 +23,10 @@ Training guide: [`docs/TRAINING.md`](docs/TRAINING.md)
   - `auto` / `ultralytics` — YOLO11n + ByteTrack
   - `mock` — motion detector + IoU tracker (CPU fallback)
 - [x] Per-camera track lifecycle, local track IDs, lost/ended handling
-- [x] Dashboard: all cameras track in the background; click up to 2 to view
-- [x] Dual-rate display: 5 FPS detection/tracking + 20 FPS raw frames, boxes interpolated in the browser
-- [x] WebSocket events, 5 Hz track feed + REST API
+- [x] Dashboard: all cameras track in the background; cam_01 + cam_02 shown at startup
+- [x] 25 FPS tracking + 25 FPS display; clicking a third camera replaces the oldest view
+- [x] Boxes are burned into the display JPEG server-side, so they cannot drift ahead of the video
+- [x] WebSocket events + REST API
 - [x] Tests for config, tracking, API
 
 ## M1 scope
@@ -73,8 +74,9 @@ python -m vlzsreid.cli.run_demo --config configs/site6.yaml --host 0.0.0.0 --por
 python -m vlzsreid.cli.run_demo --config configs/site6_trained.yaml --host 0.0.0.0 --port 6007
 ```
 
-For side-by-side comparison, run both with `--target-fps 3` to reduce GPU/CPU
-load; otherwise run them sequentially and compare screenshots/events.
+For comparison, run the two configs sequentially and compare
+screenshots/events; running both at 25 FPS doubles decode/GPU load. If you must
+run them together, lower one with `--target-fps 5`.
 `site6_trained.yaml` uses `embedding.allow_mock: false`, so it fails fast if the
 ReID head or CLIP cache is unavailable instead of silently falling back.
 
@@ -199,8 +201,8 @@ Key fields (see `configs/site6.yaml`):
 | GET | `/api/snapshot` | cameras + tracks + identities + metrics |
 | GET | `/snapshot/{camera_id}.jpg` | latest annotated frame |
 | GET | `/video/{camera_id}.mjpg` | annotated MJPEG stream (detection FPS) |
-| GET | `/rawvideo/{camera_id}.mjpg` | raw MJPEG stream (`display_fps`, default 20) |
-| WS | `/ws/events` | events + 5 Hz tracks (`bbox_norm`) + 1 Hz snapshot |
+| GET | `/rawvideo/{camera_id}.mjpg` | newest frame + burned-in boxes (`display_fps`, default 25) |
+| WS | `/ws/events` | events + 1 Hz snapshot |
 
 ## Verification status
 
@@ -212,9 +214,12 @@ Verified in the current CPU-only WSL session:
 - M1 6-camera site replay with mock embeddings: tracks receive global IDs,
   `/api/identities` and dashboard identity panel work, cross-camera events are
   emitted.
-- Dual-rate replay on the real 6 videos: raw 20 FPS stream + 5 Hz track feed +
-  canvas interpolation; CPU-only motion fallback measured ~13 FPS display and
-  ~3 FPS detection while saturated (GPU/YOLO is the intended deployment path).
+- Synthetic 6-camera at 25 FPS target: 6 streams track continuously, startup
+  shows cam_01 + cam_02 stacked vertically, clicking cam_03/cam_04 replaces the
+  oldest view, display stream measured 25.0 FPS, boxes burned into the image.
+- Real 6-video replay on CPU-only motion fallback is CPU-bound and not
+  representative; GPU/YOLO is the intended deployment path. The dashboard shows
+  measured detect FPS and display FPS so the actual rate is visible.
 - Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
   `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
 - API smoke tests and unit tests: **35 passed, 1 skipped** (ReID-head test
@@ -275,16 +280,34 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
 - Test the server directly:
   ```bash
   curl -o /tmp/cam.jpg http://127.0.0.1:6006/snapshot/cam_01.jpg
-  # annotated 5 FPS stream:
-  #   http://127.0.0.1:6006/video/cam_01.mjpg
-  # raw 20 FPS stream:
+  # display stream (newest frame + burned-in boxes, display_fps):
   #   http://127.0.0.1:6006/rawvideo/cam_01.mjpg
+  # legacy annotated MJPEG at tile_fps (debug):
+  #   http://127.0.0.1:6006/video/cam_01.mjpg
   ```
 - If the snapshot is black while metrics/tracks are updating, the source frame
   itself is dark/black; check the original video at that timestamp.
 - If `/snapshot/...` returns 404, the worker has not produced a frame yet
   (model loading, wrong source path, or camera error). Check the server log and
   `/api/cameras` `error` field.
+
+## Troubleshooting: slow video / low GPU utilisation
+
+- Check the camera card badge and startup log. It must say `yolo11_bytetrack`
+  and `ultralytics loaded model=... device=cuda:0`. If it says `motion_iou`,
+  ultralytics failed to load and six 1440p streams are running an expensive CPU
+  motion detector — that makes video slow and leaves the GPU idle. Fix the
+  ultralytics/weights path first.
+- YOLO11n + CLIP using ~1.6 GB and 8% GPU at 5 FPS is normal. At the 25 FPS
+  config it should rise substantially; if it does not, the backend is on CPU.
+- Six 1920x1440/25 FPS files can saturate CPU decode on a shared 16 vCPU box.
+  For the demo, transcode once to 960x720 (or use the camera substream at the
+  real site); this keeps motion real-time and reduces network bandwidth:
+  ```bash
+  ffmpeg -i input.mp4 -vf scale=960:-2 -r 25 -c:v libx264 -preset veryfast -crf 23 output.mp4
+  ```
+- Do not run the baseline and trained configs simultaneously at 25 FPS; that
+  doubles decode/GPU load. Run them sequentially for comparison.
 
 ## Tests
 
@@ -324,12 +347,21 @@ docs/            architecture, data audit, training guide
 - `Dajixiang_link` has ambiguous many-to-one mappings; the offline evaluator
   filters by time consistency and can exclude conflicts, but path-level GT still
   needs cleaning.
-- The dashboard decouples detection from display: detection runs at
-  `runtime.target_fps` (5), while selected cameras stream raw frames at
-  `dashboard.display_fps` (20) and the browser draws boxes interpolated from a
-  5 Hz WebSocket feed. This adds ~200 ms of box latency but keeps video smooth.
+- The dashboard decouples detection from display: detection/tracking runs at
+  `runtime.target_fps` (25), selected cameras stream the newest frame at
+  `dashboard.display_fps` (25), and the server burns the latest boxes into that
+  same JPEG. Because boxes are part of the image, browser buffering cannot make
+  them lead the video; they can only lag by the detection pipeline latency.
   At most 2 cameras are streamed, avoiding the browser's ~6 HTTP/1.1
   connections-per-host limit. `dashboard.display_width/quality` control the
-  bandwidth/CPU trade-off; the measured raw-stream FPS is shown in the UI.
+  bandwidth/CPU trade-off; measured detect/display FPS are shown in the UI.
+- Startup shows `cam_01` + `cam_02` stacked vertically. Clicking a third
+  camera replaces the view that has been selected longest (FIFO); click a
+  selected camera to remove it.
+- The reader is paced against an absolute wall-clock schedule and the detection
+  loop no longer encodes annotated 1440p JPEGs, so detection load cannot
+  cumulatively slow video playback. If video still plays slowly, the machine is
+  not decoding six streams in real time; use lower-resolution camera
+  substreams/transcodes or a GPU decoder for the target site.
 - Camera order/time offsets in `configs/site6.yaml` assume videos 00..05 map to
   cam_01..cam_06 in a straight line; adjust if the physical layout differs.

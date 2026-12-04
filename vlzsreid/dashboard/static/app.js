@@ -7,8 +7,7 @@ const state = {
   cameraRows: new Map(),
   videoEls: new Map(),
   videoKey: "",
-  overlays: new Map(),
-  displayFps: 20,
+  displayFps: 25,
   lastSeq: 0,
   eventCount: 0,
   ws: null,
@@ -16,36 +15,6 @@ const state = {
   reconnectTimer: null,
   toastTimer: null,
 };
-
-// RGB equivalents of the server-side BGR palette (draw.py).
-const TRACK_COLORS = [
-  [120, 200, 80],
-  [245, 135, 66],
-  [66, 130, 245],
-  [160, 90, 220],
-  [220, 200, 60],
-  [200, 190, 70],
-  [245, 120, 150],
-  [160, 220, 90],
-];
-
-function colorFor(trackId) {
-  const rgb = TRACK_COLORS[Math.abs(Number(trackId) || 0) % TRACK_COLORS.length];
-  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
-}
-
-function clamp(value, lo, hi) {
-  return Math.min(hi, Math.max(lo, value));
-}
-
-function lerpBBox(a, b, alpha) {
-  return [
-    a[0] + (b[0] - a[0]) * alpha,
-    a[1] + (b[1] - a[1]) * alpha,
-    a[2] + (b[2] - a[2]) * alpha,
-    a[3] + (b[3] - a[3]) * alpha,
-  ];
-}
 
 const $ = (id) => document.getElementById(id);
 
@@ -107,7 +76,7 @@ function updateSelectionHint() {
   const hint = $("selection-hint");
   if (hint) {
     const selected = state.selected.length;
-    hint.textContent = `${selected}/2 selected · click cameras to add/remove`;
+    hint.textContent = `${selected}/2 selected · click another camera to switch the older view`;
   }
   setText("m-selected", `${state.selected.length}`);
 }
@@ -245,11 +214,10 @@ function renderVideoStage(force) {
         <span class="video-id">${escapeHtml(cam.camera_id)}</span>
         <span class="badge">${escapeHtml(cam.backend || "waiting")}</span>
         <span class="video-meta">-- fps · -- tracks</span>
-        <a class="mjpeg-link" href="/video/${encodeURIComponent(cam.camera_id)}.mjpg" target="_blank" rel="noopener">5fps MJPEG</a>
+        <a class="mjpeg-link" href="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg" target="_blank" rel="noopener">display MJPEG</a>
       </div>
       <div class="video-view">
         <img class="cam-stream" alt="" src="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg?t=${Date.now()}" />
-        <canvas class="track-overlay"></canvas>
       </div>
       <div class="camera-error" hidden></div>
     `;
@@ -259,164 +227,17 @@ function renderVideoStage(force) {
   updateVideoHeaders(state.cameras);
 }
 
-function bboxNormFor(track, cameraId) {
-  if (Array.isArray(track.bbox_norm) && track.bbox_norm.length === 4) {
-    return track.bbox_norm.map(Number);
-  }
-  const cam = getCamera(cameraId);
-  const width = Number(cam && cam.width) || 0;
-  const height = Number(cam && cam.height) || 0;
-  if (!width || !height || !Array.isArray(track.bbox) || track.bbox.length !== 4) return null;
-  return [
-    Number(track.bbox[0]) / width,
-    Number(track.bbox[1]) / height,
-    Number(track.bbox[2]) / width,
-    Number(track.bbox[3]) / height,
-  ];
-}
-
-// Tracks stream at 5 Hz.  Each new observation becomes the target of a
-// linear move that lasts one message interval, so boxes glide at display
-// FPS instead of jumping five times per second.  This costs one interval
-// (~200 ms) of latency and never extrapolates past the last detection.
-function applyTrackStream(message) {
-  const now = performance.now();
-  const grouped = new Map();
-  for (const track of message.tracks || []) {
-    const cameraId = track.camera_id;
-    if (!cameraId) continue;
-    if (!grouped.has(cameraId)) grouped.set(cameraId, []);
-    grouped.get(cameraId).push(track);
-  }
-
-  const selected = new Set(state.selected);
-  for (const cameraId of state.selected) {
-    let overlay = state.overlays.get(cameraId);
-    if (!overlay) {
-      overlay = { entries: new Map(), lastAt: 0, interval: 200 };
-      state.overlays.set(cameraId, overlay);
-    }
-    let interval = overlay.interval || 200;
-    if (overlay.lastAt > 0) {
-      interval = clamp(now - overlay.lastAt, 80, 500);
-    }
-    overlay.lastAt = now;
-    overlay.interval = interval;
-
-    const seen = new Set();
-    for (const track of grouped.get(cameraId) || []) {
-      if (track.state !== "active") continue;
-      const bbox = bboxNormFor(track, cameraId);
-      if (!bbox) continue;
-      const key = String(track.track_id);
-      seen.add(key);
-      const actualInterval = interval;
-      let entry = overlay.entries.get(key);
-      if (!entry) {
-        entry = {
-          from: bbox.slice(),
-          to: bbox.slice(),
-          start: now,
-          dur: actualInterval,
-          label: track,
-        };
-      } else {
-        const alpha = clamp((now - entry.start) / Math.max(1, entry.dur), 0, 1);
-        entry.from = lerpBBox(entry.from, entry.to, alpha);
-        entry.to = bbox;
-        entry.start = now;
-        entry.dur = actualInterval;
-        entry.label = track;
-      }
-      overlay.entries.set(key, entry);
-    }
-    // The message is a full snapshot for the camera; drop ended tracks.
-    for (const key of [...overlay.entries.keys()]) {
-      if (!seen.has(key)) overlay.entries.delete(key);
-    }
-  }
-  for (const cameraId of [...state.overlays.keys()]) {
-    if (!selected.has(cameraId)) state.overlays.delete(cameraId);
-  }
-}
-
-function drawTrackOverlay(card, overlay, now) {
-  const img = card.querySelector("img.cam-stream");
-  const canvas = card.querySelector("canvas.track-overlay");
-  if (!img || !canvas) return;
-  const rect = img.getBoundingClientRect();
-  if (rect.width < 2 || rect.height < 2) return;
-
-  const dpr = window.devicePixelRatio || 1;
-  const pixelWidth = Math.max(1, Math.round(rect.width * dpr));
-  const pixelHeight = Math.max(1, Math.round(rect.height * dpr));
-  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-    canvas.width = pixelWidth;
-    canvas.height = pixelHeight;
-  }
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, rect.width, rect.height);
-  if (!overlay) return;
-
-  for (const entry of overlay.entries.values()) {
-    const alpha = clamp((now - entry.start) / Math.max(1, entry.dur), 0, 1);
-    const bbox = lerpBBox(entry.from, entry.to, alpha);
-    const x1 = clamp(bbox[0], 0, 1) * rect.width;
-    const y1 = clamp(bbox[1], 0, 1) * rect.height;
-    const x2 = clamp(bbox[2], 0, 1) * rect.width;
-    const y2 = clamp(bbox[3], 0, 1) * rect.height;
-    if (x2 - x1 < 2 || y2 - y1 < 2) continue;
-
-    const track = entry.label || {};
-    const lost = track.state === "lost";
-    const color = lost ? "rgb(150, 158, 170)" : colorFor(track.track_id);
-    ctx.save();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    if (lost) ctx.setLineDash([5, 4]);
-    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-    ctx.restore();
-
-    let label = track.global_id ? `${track.global_id} | t${track.track_id}` : `t${track.track_id}`;
-    if (track.identity_state === "confirming") label += "?";
-    if (track.score != null) label += ` ${Number(track.score).toFixed(2)}`;
-
-    ctx.save();
-    ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    const textWidth = ctx.measureText(label).width;
-    const labelHeight = 16;
-    const labelY = y1 >= labelHeight + 3 ? y1 - labelHeight - 2 : y1 + 1;
-    ctx.fillStyle = lost ? "rgba(80, 86, 96, 0.9)" : color;
-    ctx.fillRect(x1, labelY, textWidth + 8, labelHeight);
-    ctx.fillStyle = "#0b0e13";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, x1 + 4, labelY + labelHeight / 2 + 0.5);
-    ctx.restore();
-  }
-}
-
-function renderOverlays() {
-  const now = performance.now();
-  for (const [cameraId, card] of state.videoEls) {
-    drawTrackOverlay(card, state.overlays.get(cameraId), now);
-  }
-  requestAnimationFrame(renderOverlays);
-}
-
 function toggleCamera(cameraId) {
   const index = state.selected.indexOf(cameraId);
   if (index >= 0) {
     state.selected.splice(index, 1);
-    state.overlays.delete(cameraId);
-  } else {
-    if (state.selected.length >= 2) {
-      showToast("最多选择 2 路摄像头");
-      return;
-    }
+  } else if (state.selected.length >= 2) {
+    // Replace the camera that has been on screen the longest.
+    const replaced = state.selected.shift();
     state.selected.push(cameraId);
-    state.overlays.delete(cameraId);
+    showToast(`${replaced} → ${cameraId}`);
+  } else {
+    state.selected.push(cameraId);
   }
   updateCameraRows(state.cameras);
   renderVideoStage(true);
@@ -445,8 +266,12 @@ function renderCameras(cameras) {
     if (requested.length) {
       state.selected = requested;
     } else {
-      const preferred = cameras.find((cam) => cam.camera_id === "cam_01") || cameras[0];
-      state.selected = preferred ? [preferred.camera_id] : [];
+      const preferredIds = ["cam_01", "cam_02"];
+      const preferred = preferredIds
+        .map((id) => cameras.find((cam) => cam.camera_id === id))
+        .filter(Boolean);
+      if (!preferred.length) preferred.push(...cameras.slice(0, 2));
+      state.selected = preferred.map((cam) => cam.camera_id).slice(0, 2);
     }
     state.selectionInitialized = true;
   }
@@ -617,11 +442,7 @@ function applySnapshot(data) {
   }
   if (data.display_target_fps) state.displayFps = Number(data.display_target_fps) || state.displayFps;
   if (data.cameras) renderCameras(data.cameras);
-  if (data.tracks) {
-    renderTracks(data.tracks);
-    // WebSocket outage: keep the overlay moving at the poll rate.
-    if (!state.wsConnected) applyTrackStream({ tracks: data.tracks });
-  }
+  if (data.tracks) renderTracks(data.tracks);
   if (data.identities) renderIdentities(data.identities, data.identity_stats);
   if (data.metrics) renderMetrics(data.metrics);
 
@@ -668,7 +489,6 @@ function connectWebSocket() {
     try {
       const data = JSON.parse(msg.data);
       if (data.type === "events") applyEvents(data.events || []);
-      else if (data.type === "tracks") applyTrackStream(data);
       else if (data.type === "snapshot") applySnapshot(data);
     } catch (err) {
       console.warn("bad ws message", err);
@@ -708,7 +528,6 @@ async function init() {
   connectWebSocket();
   setInterval(pollFallback, 2000);
   pollFallback();
-  requestAnimationFrame(renderOverlays);
 }
 
 init();

@@ -13,7 +13,7 @@ from vlzsreid.identity.gim import GlobalIdentityManager
 from vlzsreid.identity.tid import TIDCache
 from vlzsreid.identity.topology import Topology
 from vlzsreid.io.video_source import open_source
-from vlzsreid.pipeline.draw import draw_tracks, encode_jpeg, encode_raw_jpeg
+from vlzsreid.pipeline.draw import draw_track_dicts, encode_jpeg, resize_frame
 from vlzsreid.pipeline.events import EventBus
 from vlzsreid.tracking.crop_selector import CropSelector
 from vlzsreid.tracking.service import TrackingService
@@ -42,14 +42,16 @@ class CameraRuntime:
 class RuntimeState:
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._jpegs: dict[str, bytes] = {}
         self._tracks: dict[str, list[dict]] = {}
+        self._track_versions: dict[str, int] = {}
         self._runtimes: dict[str, CameraRuntime] = {}
         # Latest raw frame for the selected-camera display stream:
         # camera_id -> (image, timestamp, frame_id, width, height)
         self._raw: dict[str, tuple[Any, float, int, int, int]] = {}
-        # On-demand encoded raw JPEG, keyed by camera_id -> (frame_id, jpeg).
-        self._raw_jpegs: dict[str, tuple[int, bytes]] = {}
+        # On-demand JPEG with boxes burned in, keyed by camera_id ->
+        # ((frame_id, track_version, max_width, quality), jpeg).
+        # Only streamed/snapshot cameras encode.
+        self._display_jpegs: dict[str, tuple[tuple[int, int, int, int], bytes]] = {}
         # Raw-stream measurement windows: camera_id -> [window_start, frames].
         self._display_windows: dict[str, list[float]] = {}
 
@@ -63,7 +65,6 @@ class RuntimeState:
     def update(
         self,
         camera_id: str,
-        jpeg: bytes,
         tracks: list[Track],
         *,
         fps: float,
@@ -74,8 +75,8 @@ class RuntimeState:
         last_ts: float,
     ) -> None:
         with self._lock:
-            self._jpegs[camera_id] = jpeg
             self._tracks[camera_id] = [t.to_dict() for t in tracks]
+            self._track_versions[camera_id] = self._track_versions.get(camera_id, 0) + 1
             runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
             runtime.fps = round(float(fps), 2)
             runtime.frames = int(frames)
@@ -97,9 +98,9 @@ class RuntimeState:
             runtime.backend = backend
             runtime.source_desc = source_desc
 
-    def get_jpeg(self, camera_id: str) -> bytes | None:
-        with self._lock:
-            return self._jpegs.get(camera_id)
+    def get_jpeg(self, camera_id: str, *, max_width: int = 0, quality: int = 80) -> bytes | None:
+        jpeg, _frame_id = self.get_display_jpeg(camera_id, max_width=max_width, quality=quality)
+        return jpeg
 
     def update_raw(self, camera_id: str, frame) -> None:
         with self._lock:
@@ -115,25 +116,34 @@ class RuntimeState:
         with self._lock:
             return self._raw.get(camera_id)
 
-    def get_raw_jpeg(self, camera_id: str, max_width: int, quality: int) -> tuple[bytes | None, int]:
-        """Encode the latest raw frame at most once per frame_id.
+    def get_display_jpeg(self, camera_id: str, max_width: int, quality: int) -> tuple[bytes | None, int]:
+        """Encode the latest raw frame with the latest boxes burned in.
 
-        Only cameras currently streamed by a browser call this, so idle
-        cameras never pay the JPEG cost.
+        Draw+encode happens here, on demand: idle cameras pay nothing, and the
+        box positions are stamped into the same image the browser displays,
+        so boxes cannot drift ahead of / behind the video.
         """
         with self._lock:
             raw = self._raw.get(camera_id)
             if raw is None:
                 return None, -1
-            image, _ts, frame_id, _w, _h = raw
-            cached = self._raw_jpegs.get(camera_id)
-            if cached is not None and cached[0] == frame_id:
+            image, _ts, frame_id, frame_w, _frame_h = raw
+            tracks = [dict(t) for t in self._tracks.get(camera_id, [])]
+            version = self._track_versions.get(camera_id, 0)
+            key = (frame_id, version, int(max_width), int(quality))
+            cached = self._display_jpegs.get(camera_id)
+            if cached is not None and cached[0] == key:
                 return cached[1], frame_id
-        jpeg = encode_raw_jpeg(image, max_width=max_width, quality=quality)
+
+        resized, scale = resize_frame(image, max_width=max_width)
+        if tracks:
+            resized = draw_track_dicts(resized, camera_id, tracks, scale=scale, header=False)
+        jpeg = encode_jpeg(resized, quality=quality)
+
         with self._lock:
-            cached = self._raw_jpegs.get(camera_id)
-            if cached is None or frame_id >= cached[0]:
-                self._raw_jpegs[camera_id] = (frame_id, jpeg)
+            cached = self._display_jpegs.get(camera_id)
+            if cached is None or key >= cached[0]:
+                self._display_jpegs[camera_id] = (key, jpeg)
         return jpeg, frame_id
 
     def note_display_frame(self, camera_id: str) -> None:
@@ -244,37 +254,40 @@ class CameraWorker(threading.Thread):
     def _read_loop(self, source) -> None:
         """Decode at the source frame rate and publish the latest raw frame.
 
-        Detection runs independently at ``runtime.target_fps``.  The reader
-        keeps video time real-time; the browser raw stream samples
-        ``dashboard.display_fps`` and interpolates boxes client-side.  Reading
-        every source frame (rather than exactly display_fps) keeps file
-        playback from slowing down when the source is 25/30 fps.
+        Pacing is anchored to an absolute wall-clock schedule, so a slow
+        detection/encode stage cannot cumulatively slow the video down: if the
+        reader falls behind, it skips the sleep and catches up.  The display
+        stream samples the latest frame at ``dashboard.display_fps``.
         """
         camera_id = self.camera.camera_id
         display_fps = max(1.0, float(self.config.dashboard.display_fps))
         read_fps = float(getattr(source, "fps", 0.0) or 0.0)
         if not (1.0 <= read_fps <= 120.0):
             read_fps = display_fps
-        period = 1.0 / read_fps
-        next_t = time.perf_counter()
+        base_frame_id: int | None = None
+        start_t = time.perf_counter()
         try:
             while not self.stop_event.is_set():
                 frame = source.read()
                 if frame is None:
                     self.bus.publish({"type": "camera_done", "camera_id": camera_id})
                     break
+                now = time.perf_counter()
+                if base_frame_id is None:
+                    base_frame_id = int(frame.frame_id)
+                    start_t = now
                 if self.camera.time_offset:
                     frame.timestamp += float(self.camera.time_offset)
                 with self._latest_frame_lock:
                     self._latest_frame = frame
                 self.state.update_raw(camera_id, frame)
 
-                next_t += period
-                sleep_for = next_t - time.perf_counter()
+                # Wall-clock due time for this source frame.  Negative means we
+                # are behind and should read the next frame immediately.
+                due = start_t + (int(frame.frame_id) - base_frame_id) / read_fps
+                sleep_for = due - time.perf_counter()
                 if sleep_for > 0:
                     self.stop_event.wait(sleep_for)
-                else:
-                    next_t = time.perf_counter()
         except Exception as exc:  # noqa: BLE001
             logger.exception("camera=%s reader failed", camera_id)
             self.state.set_error(camera_id, str(exc))
@@ -325,18 +338,8 @@ class CameraWorker(threading.Thread):
             fps_ema = inst_fps if fps_ema <= 0 else 0.9 * fps_ema + 0.1 * inst_fps
             last_frame_time = now
 
-            annotated = draw_tracks(
-                frame.image,
-                camera_id,
-                tracks,
-                fps=fps_ema,
-                backend=backend.name,
-                mode_label="GIM · global ID" if self.gim is not None else "M0 · tracking",
-            )
-            jpeg = encode_jpeg(annotated, quality=self.config.dashboard.jpeg_quality)
             self.state.update(
                 camera_id,
-                jpeg,
                 tracks,
                 fps=fps_ema,
                 frames=frame.frame_id,
@@ -462,7 +465,12 @@ class Orchestrator:
         self.workers.clear()
 
     def get_jpeg(self, camera_id: str) -> bytes | None:
-        return self.state.get_jpeg(camera_id)
+        dashboard = self.config.dashboard
+        return self.state.get_jpeg(
+            camera_id,
+            max_width=int(dashboard.display_width),
+            quality=int(dashboard.jpeg_quality),
+        )
 
     def cameras_snapshot(self) -> list[dict[str, Any]]:
         runtimes = self.state.runtimes_snapshot()
@@ -498,40 +506,9 @@ class Orchestrator:
                 flat.append(item)
         return flat
 
-    def tracks_overlay(self) -> list[dict[str, Any]]:
-        """Tracks with normalized boxes for the browser overlay canvas.
-
-        ``bbox_norm`` is relative to the camera frame, so the client can map it
-        onto the resized raw stream without knowing the stream dimensions.
-        """
-        runtimes = self.state.runtimes_snapshot()
-        flat: list[dict[str, Any]] = []
-        for camera_id, tracks in self.state.tracks_snapshot().items():
-            runtime = runtimes.get(camera_id, {})
-            width = float(runtime.get("width") or 0.0)
-            height = float(runtime.get("height") or 0.0)
-            for track in tracks:
-                # Only active tracks are drawn.  Lost tracks are still in the
-                # 1 Hz snapshot/table, but including them here both clutters the
-                # overlay with ghost boxes and bloats the 5 Hz payload.
-                if track.get("state") != "active":
-                    continue
-                item = dict(track)
-                item["camera_id"] = camera_id
-                bbox = track.get("bbox") or []
-                if width > 0 and height > 0 and len(bbox) == 4:
-                    item["bbox_norm"] = [
-                        round(float(bbox[0]) / width, 5),
-                        round(float(bbox[1]) / height, 5),
-                        round(float(bbox[2]) / width, 5),
-                        round(float(bbox[3]) / height, 5),
-                    ]
-                flat.append(item)
-        return flat
-
-    def get_raw_jpeg(self, camera_id: str) -> tuple[bytes | None, int]:
+    def get_display_jpeg(self, camera_id: str) -> tuple[bytes | None, int]:
         dashboard = self.config.dashboard
-        return self.state.get_raw_jpeg(
+        return self.state.get_display_jpeg(
             camera_id,
             max_width=int(dashboard.display_width),
             quality=int(dashboard.display_quality),

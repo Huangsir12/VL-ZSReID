@@ -114,11 +114,12 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
 
     @app.get("/rawvideo/{camera_id}.mjpg")
     async def raw_video(camera_id: str, request: Request):
-        """Raw display-FPS stream for selected cameras.
+        """Display stream for selected cameras.
 
-        Boxes are not burned in; the dashboard draws them on a canvas from the
-        5 Hz WebSocket track feed.  Only selected cameras are streamed, so the
-        browser's 6-connection HTTP limit is not an issue.
+        Each JPEG is the newest raw frame with the latest boxes burned in by
+        the server, so the boxes always belong to the image being displayed.
+        Only selected cameras are streamed, so the browser's 6-connection
+        HTTP limit is not an issue.
         """
         if camera_id not in config.camera_ids:
             raise HTTPException(status_code=404, detail=f"Unknown camera {camera_id}")
@@ -131,7 +132,7 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
             while True:
                 if await request.is_disconnected():
                     break
-                jpeg, _frame_id = await asyncio.to_thread(orchestrator.get_raw_jpeg, camera_id)
+                jpeg, _frame_id = await asyncio.to_thread(orchestrator.get_display_jpeg, camera_id)
                 if jpeg:
                     orchestrator.note_display_frame(camera_id)
                     yield (
@@ -160,7 +161,6 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
         await websocket.accept()
         last_seq = 0
         last_snapshot = 0.0
-        last_tracks = 0.0
         try:
             while True:
                 now = time.time()
@@ -168,15 +168,6 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
                 if events:
                     last_seq = int(events[-1]["seq"])
                     await websocket.send_json({"type": "events", "events": events})
-                if now - last_tracks >= 0.2:
-                    await websocket.send_json(
-                        {
-                            "type": "tracks",
-                            "ts": round(now, 3),
-                            "tracks": orchestrator.tracks_overlay(),
-                        }
-                    )
-                    last_tracks = now
                 if now - last_snapshot >= 1.0:
                     await websocket.send_json(
                         {"type": "snapshot", **orchestrator.dashboard_snapshot()}
