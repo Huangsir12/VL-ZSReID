@@ -40,6 +40,10 @@ class DashboardConfig:
     port: int = 6006
     tile_fps: float = 10.0
     snapshot_fps: float = 3.0
+    # Raw display stream for selected cameras (boxes are drawn client-side).
+    display_fps: float = 20.0
+    display_width: int = 960
+    display_quality: int = 80
     jpeg_quality: int = 80
     title: str = "VL-ZSReID"
 

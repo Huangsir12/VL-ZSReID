@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VL-ZSReID · M0</title>
-  <link rel="stylesheet" href="/static/style.css?v=snapshot2" />
+  <title>VL-ZSReID · M1</title>
+  <link rel="stylesheet" href="/static/style.css?v=dualrate1" />
 </head>
 <body>
   <header class="topbar">
@@ -24,9 +24,12 @@
   <section class="metrics" id="metrics">
     <div class="metric"><span class="metric-label">Cameras</span><span class="metric-value" id="m-cameras">-</span></div>
     <div class="metric"><span class="metric-label">Online</span><span class="metric-value" id="m-online">-</span></div>
+    <div class="metric"><span class="metric-label">Selected</span><span class="metric-value" id="m-selected">-</span></div>
     <div class="metric"><span class="metric-label">Active tracks</span><span class="metric-value" id="m-tracks">-</span></div>
     <div class="metric"><span class="metric-label">Global IDs</span><span class="metric-value" id="m-identities">-</span></div>
-    <div class="metric"><span class="metric-label">Avg FPS</span><span class="metric-value" id="m-fps">-</span></div>
+    <div class="metric"><span class="metric-label">Confirming</span><span class="metric-value" id="m-confirming">-</span></div>
+    <div class="metric"><span class="metric-label">Detect FPS</span><span class="metric-value" id="m-fps">-</span></div>
+    <div class="metric"><span class="metric-label">View FPS</span><span class="metric-value" id="m-view-fps">-</span></div>
     <div class="metric"><span class="metric-label">Frames</span><span class="metric-value" id="m-frames">-</span></div>
     <div class="metric"><span class="metric-label">Uptime</span><span class="metric-value" id="m-uptime">-</span></div>
   </section>
@@ -34,15 +37,25 @@
   <main class="layout">
     <section class="panel cameras-panel">
       <div class="panel-head">
-        <h2>Camera wall</h2>
-        <span class="hint">snapshot mode · overlay burned in · click MJPEG for one stream</span>
+        <h2>Live tracking</h2>
+        <span class="hint" id="selection-hint">initial cam_01 · select up to 2 cameras</span>
       </div>
-      <div id="camera-grid" class="camera-grid">
+      <div id="video-stage" class="video-stage">
         <div class="empty">Waiting for cameras…</div>
       </div>
     </section>
 
     <aside class="side">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Tracking cameras</h2>
+          <span class="hint" id="camera-count">0</span>
+        </div>
+        <div id="camera-list" class="camera-list">
+          <div class="empty small">Waiting for cameras…</div>
+        </div>
+      </section>
+
       <section class="panel">
         <div class="panel-head"><h2>Cross-camera events</h2><span class="hint" id="event-count">0</span></div>
         <div id="event-feed" class="event-feed">
@@ -73,12 +86,14 @@
     </aside>
   </main>
 
+  <div id="toast" class="toast" hidden></div>
+
   <footer class="footer">
-    <span>VL-ZSReID algorithm M0</span>
+    <span>VL-ZSReID algorithm M1</span>
     <span id="footer-mode">backend: -</span>
     <span>architecture: docs/ALGORITHM_ARCHITECTURE.md</span>
   </footer>
 
-  <script src="/static/app.js?v=snapshot1"></script>
+  <script src="/static/app.js?v=dualrate2"></script>
 </body>
 </html>

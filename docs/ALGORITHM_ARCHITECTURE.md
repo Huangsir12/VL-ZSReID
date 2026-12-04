@@ -247,7 +247,7 @@ class MatchEvent:
 | GIM | 全局 ID 关联、生命周期 | thresholds、TTL、candidate K |
 | Topology Manager | 相机图、逐边时间先验、在线学习 | edges、auto_learn |
 | Vector Store | Tier-1/Tier-2 索引、元数据过滤 | backend、dim |
-| Dashboard/API | 视频、事件、指标、检索、人工 merge/split | port、tile_fps |
+| Dashboard/API | 视频、事件、指标、检索、人工 merge/split | port、display_fps、display_width |
 | Orchestrator | 队列、背压、指标、配置 | queue sizes、device |
 
 ---
@@ -541,23 +541,23 @@ S = cosine(e_q, e_i)
 
 ### 4.2 功能
 
-- **视频网格**：每路一 tile；bbox + 局部 track ID + 全局 ID + 状态颜色。
+- **视频网格**：启动后 6 路全部跟踪，但默认只显示 `cam_01`；右侧“Tracking cameras”列出所有相机的状态、检测 FPS、活跃/累计 track 数，点击相机最多选择 2 路显示。
   - 绿：confirmed；黄：confirming；灰：new/unknown。
-  - 点击 tile 放大；选中相机全帧率，其余低帧率缩略。
-- **跨镜匹配事件流**：时间、源相机/track、目标 ID、分数分项、延迟；点击可回放前后 5s。
-- **身份列表**：全局 ID、最近相机、首次/最后时间、caption、Tier-1/Tier-2 是否有、状态。
-- **轨迹路线**：某身份的相机访问序列（时间轴/平面图）。
-- **指标**：FPS、端到端 P50/P95、各阶段延迟、VLM 队列、TID 命中率、新建 ID 速率、GPU/VRAM。
-- **检索**：上传图片/选 track → top-k 身份候选（可选）。
-- **人工操作**：merge/split、暂停/继续、切换回放/实时。
+  - 选中相机显示原始画面流；未选中相机仍在后台检测/跟踪，只是不传输画面。
+- **双速率显示链路**：检测/跟踪固定 5 FPS（跨帧处理最新帧），显示链路用原始帧 20 FPS；bbox 通过 5 Hz WebSocket 下发，浏览器 canvas 对相邻观测做线性插值/保持，视觉上 20 FPS 平滑移动，代价约一个观测周期（~200ms）的框延迟。
+- **跨镜匹配事件流**：时间、源相机/track、目标 ID、分数分项、延迟。
+- **身份列表**：全局 ID、最近相机、相机访问序列、观测数、置信度、状态。
+- **指标**：检测 FPS 与显示 FPS 分开显示（显示 FPS 由原始 MJPEG 实际发送帧率测量）、活跃 track、全局 ID 数、confirming 数、累计帧数、uptime。
+- **人工操作（M2）**：merge/split、暂停/继续、切换回放/实时。
 
 ### 4.3 技术实现
 
 - FastAPI + WebSocket；静态 HTML/JS（无构建步骤）。
-- 视频：服务端 MJPEG（低帧率/缩略）或 JPEG 序列；选中相机可提高帧率。
-- 叠加：服务端在帧上画框/ID（OpenCV），保证截图/录屏直接可见；事件走 WebSocket。
-- 指标：内存计数器 + `/metrics`（Prometheus 格式可选）。
-- 延迟：事件携带 `latency_ms`，Dashboard 画 CDF/时间序列。
+- 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”，一个检测线程按 `runtime.target_fps`（5 FPS）取最新帧跑 YOLO+ByteTrack+ReID/GIM；二者解耦，检测慢不会拖慢显示。
+- 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=20`、`display_width=960`，按需 JPEG 编码），原始画面不含框；浏览器 `<canvas>` 叠加框和全局 ID。
+- 叠加：WS `tracks` 消息 5 Hz 下发归一化 bbox，前端在相邻消息间线性插值；服务端 `/video/{camera}.mjpg` 仍保留 5 FPS 烧框流，便于录屏和排障。
+- 指标：内存计数器 + `/api/snapshot`；原始流实际帧率在 MJPEG 生成器中按 1s 窗口统计，闲置 2s 后归零。
+- 延迟：事件携带 `latency_ms`，Dashboard 画 CDF/时间序列（M2）。
 
 ---
 
@@ -583,8 +583,9 @@ S = cosine(e_q, e_i)
 | POST | `/api/query` | 以图/ID 查询 top-k |
 | POST | `/api/identities/{id}/merge` | 人工合并 |
 | POST | `/api/identities/{id}/split` | 人工拆分 |
-| GET | `/video/{camera_id}.mjpg` | MJPEG 流 |
-| WS | `/ws/events` | 实时事件/指标 |
+| GET | `/video/{camera_id}.mjpg` | 服务端烧框 MJPEG 流（5 FPS 检测结果） |
+| GET | `/rawvideo/{camera_id}.mjpg` | 原始帧 MJPEG 流（20 FPS，选中相机） |
+| WS | `/ws/events` | 实时事件 + 5 Hz tracks + 1 Hz snapshot |
 | GET | `/metrics` | 指标 |
 
 ### 5.3 配置示例
@@ -658,8 +659,10 @@ topology:
 dashboard:
   host: 0.0.0.0
   port: 6006
-  tile_fps: 5
-  selected_fps: 15
+  tile_fps: 6                  # 服务端烧框 MJPEG（排障/录屏）
+  display_fps: 20              # 选中相机原始帧流目标帧率
+  display_width: 960           # 原始帧下采样宽度
+  display_quality: 80
 ```
 
 ---
@@ -936,8 +939,12 @@ VL-zsReID/
 
 - 6 路视频回放：每路局部 track ID；新轨迹进入 GIM 后获得全局 ID；
   身份面板/`/api/identities`/跨镜事件正常。
-- `pytest -q`：35 passed（含 vector store、TCFG、topology、TID、crop、GIM、API、
-  ReID metrics/splits；torch 相关测试在安装 torch 后运行）。
+- 双速率显示：后台 6 路检测/跟踪；前端初始只显示 cam_01，可任选最多 2 路；
+  选中相机走 `/rawvideo` 20 FPS 目标流，5 Hz `tracks` 消息 + canvas 插值，
+  1 Hz snapshot 同步相机/身份/指标。CPU-only motion fallback 实测约
+  13 FPS 显示 / 3 FPS 检测（CPU 饱和）；GPU/YOLO 为部署路径。
+- `pytest -q`：35 passed, 1 skipped（含 vector store、TCFG、topology、TID、
+  crop、GIM、API、raw 流/overlay；torch 相关测试在安装 torch 后运行）。
 
 **M1 待 GPU 验证**：
 
@@ -951,6 +958,7 @@ VL-zsReID/
 - GIM 是贪心 per-tracklet，批量 Hungarian/ILP 在 M2；
 - 无 Tier-2 VLM 融合，caption 为空；
 - 同相机冲突已过滤，但跨相机并发同一 ID 仍可能出现（M2 全局约束）；
+- 显示框采用线性插值，比原始画面晚约一个观测周期（200ms）；
 - `Dajixiang_link` 存在 many-to-one 歧义，路径级 GT 需要清洗。
 
 ---

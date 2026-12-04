@@ -112,11 +112,55 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
+    @app.get("/rawvideo/{camera_id}.mjpg")
+    async def raw_video(camera_id: str, request: Request):
+        """Raw display-FPS stream for selected cameras.
+
+        Boxes are not burned in; the dashboard draws them on a canvas from the
+        5 Hz WebSocket track feed.  Only selected cameras are streamed, so the
+        browser's 6-connection HTTP limit is not an issue.
+        """
+        if camera_id not in config.camera_ids:
+            raise HTTPException(status_code=404, detail=f"Unknown camera {camera_id}")
+        fps = max(1.0, float(config.dashboard.display_fps))
+
+        async def frame_generator():
+            boundary = b"--frame\r\n"
+            period = 1.0 / fps
+            next_t = time.perf_counter()
+            while True:
+                if await request.is_disconnected():
+                    break
+                jpeg, _frame_id = await asyncio.to_thread(orchestrator.get_raw_jpeg, camera_id)
+                if jpeg:
+                    orchestrator.note_display_frame(camera_id)
+                    yield (
+                        boundary
+                        + b"Content-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpeg)).encode("ascii")
+                        + b"\r\n\r\n"
+                        + jpeg
+                        + b"\r\n"
+                    )
+                next_t += period
+                sleep_for = next_t - time.perf_counter()
+                if sleep_for > 0:
+                    await asyncio.sleep(sleep_for)
+                else:
+                    next_t = time.perf_counter()
+
+        return StreamingResponse(
+            frame_generator(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+
     @app.websocket("/ws/events")
     async def ws_events(websocket: WebSocket):
         await websocket.accept()
         last_seq = 0
         last_snapshot = 0.0
+        last_tracks = 0.0
         try:
             while True:
                 now = time.time()
@@ -124,6 +168,15 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
                 if events:
                     last_seq = int(events[-1]["seq"])
                     await websocket.send_json({"type": "events", "events": events})
+                if now - last_tracks >= 0.2:
+                    await websocket.send_json(
+                        {
+                            "type": "tracks",
+                            "ts": round(now, 3),
+                            "tracks": orchestrator.tracks_overlay(),
+                        }
+                    )
+                    last_tracks = now
                 if now - last_snapshot >= 1.0:
                     await websocket.send_json(
                         {"type": "snapshot", **orchestrator.dashboard_snapshot()}

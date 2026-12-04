@@ -23,8 +23,9 @@ Training guide: [`docs/TRAINING.md`](docs/TRAINING.md)
   - `auto` / `ultralytics` — YOLO11n + ByteTrack
   - `mock` — motion detector + IoU tracker (CPU fallback)
 - [x] Per-camera track lifecycle, local track IDs, lost/ended handling
-- [x] MJPEG dashboard: camera wall, burned-in boxes/IDs, FPS/tracks, event feed
-- [x] WebSocket events + REST API
+- [x] Dashboard: all cameras track in the background; click up to 2 to view
+- [x] Dual-rate display: 5 FPS detection/tracking + 20 FPS raw frames, boxes interpolated in the browser
+- [x] WebSocket events, 5 Hz track feed + REST API
 - [x] Tests for config, tracking, API
 
 ## M1 scope
@@ -197,22 +198,27 @@ Key fields (see `configs/site6.yaml`):
 | GET | `/api/events?since=` | event log (track + identity events) |
 | GET | `/api/snapshot` | cameras + tracks + identities + metrics |
 | GET | `/snapshot/{camera_id}.jpg` | latest annotated frame |
-| GET | `/video/{camera_id}.mjpg` | MJPEG stream |
-| WS | `/ws/events` | events + 1 Hz snapshot |
+| GET | `/video/{camera_id}.mjpg` | annotated MJPEG stream (detection FPS) |
+| GET | `/rawvideo/{camera_id}.mjpg` | raw MJPEG stream (`display_fps`, default 20) |
+| WS | `/ws/events` | events + 5 Hz tracks (`bbox_norm`) + 1 Hz snapshot |
 
 ## Verification status
 
 Verified in the current CPU-only WSL session:
 
-- 3-camera synthetic demo: stable local track IDs, dashboard tiles, MJPEG,
-  WebSocket snapshot/events.
-- 2-camera video replay: frame pacing, frame skipping, motion fallback.
+- 3-camera synthetic demo: stable local track IDs, dashboard selection/MJPEG,
+  WebSocket snapshot/events/tracks.
+- 2-camera video replay: frame pacing, motion fallback.
 - M1 6-camera site replay with mock embeddings: tracks receive global IDs,
   `/api/identities` and dashboard identity panel work, cross-camera events are
   emitted.
+- Dual-rate replay on the real 6 videos: raw 20 FPS stream + 5 Hz track feed +
+  canvas interpolation; CPU-only motion fallback measured ~13 FPS display and
+  ~3 FPS detection while saturated (GPU/YOLO is the intended deployment path).
 - Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
   `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
-- API smoke tests and unit tests: **35 passed**.
+- API smoke tests and unit tests: **35 passed, 1 skipped** (ReID-head test
+  requires torch).
 
 Not yet executed in this session:
 
@@ -263,14 +269,16 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
 ## Troubleshooting: black camera tiles
 
 - If a tile is black and shows the camera id as text, the `<img>` failed to
-  load. This is usually the browser's ~6 HTTP/1.1 connections-per-host limit
-  when six MJPEG streams are open. The current dashboard uses short snapshot
-  requests (3 fps) instead; hard-refresh (`Ctrl+F5`) after updating the static
-  files.
+  load. The dashboard now keeps at most 2 long-lived streams (selected
+  cameras), so the browser's ~6 HTTP/1.1 connections-per-host limit is no
+  longer the cause. Hard-refresh (`Ctrl+F5`) after updating the static files.
 - Test the server directly:
   ```bash
   curl -o /tmp/cam.jpg http://127.0.0.1:6006/snapshot/cam_01.jpg
-  # or open http://127.0.0.1:6006/video/cam_01.mjpg in a single tab
+  # annotated 5 FPS stream:
+  #   http://127.0.0.1:6006/video/cam_01.mjpg
+  # raw 20 FPS stream:
+  #   http://127.0.0.1:6006/rawvideo/cam_01.mjpg
   ```
 - If the snapshot is black while metrics/tracks are updating, the source frame
   itself is dark/black; check the original video at that timestamp.
@@ -316,10 +324,12 @@ docs/            architecture, data audit, training guide
 - `Dajixiang_link` has ambiguous many-to-one mappings; the offline evaluator
   filters by time consistency and can exclude conflicts, but path-level GT still
   needs cleaning.
-- The dashboard uses **snapshot polling** (`/snapshot/{camera}.jpg` at
-  `dashboard.snapshot_fps`, default 3) instead of 6 long-lived MJPEG
-  connections. This avoids the browser's ~6 HTTP/1.1 connections-per-host limit
-  that leaves some tiles black (`alt` text visible). Each tile also has an
-  `MJPEG` link for viewing one stream directly.
+- The dashboard decouples detection from display: detection runs at
+  `runtime.target_fps` (5), while selected cameras stream raw frames at
+  `dashboard.display_fps` (20) and the browser draws boxes interpolated from a
+  5 Hz WebSocket feed. This adds ~200 ms of box latency but keeps video smooth.
+  At most 2 cameras are streamed, avoiding the browser's ~6 HTTP/1.1
+  connections-per-host limit. `dashboard.display_width/quality` control the
+  bandwidth/CPU trade-off; the measured raw-stream FPS is shown in the UI.
 - Camera order/time offsets in `configs/site6.yaml` assume videos 00..05 map to
   cam_01..cam_06 in a straight line; adjust if the physical layout differs.

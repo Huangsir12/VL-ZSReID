@@ -80,6 +80,11 @@ dashboard:
   port: 6007
   tile_fps: 6
   snapshot_fps: 3        # browser uses short snapshot requests, not 6 long MJPEG connections
+  # Detection/tracking runs at runtime.target_fps (5). Selected cameras show
+  # raw frames at display_fps (20) with boxes interpolated in the browser.
+  display_fps: 20
+  display_width: 960
+  display_quality: 80
   jpeg_quality: 82
   title: "VL-ZSReID · M1 trained"
 

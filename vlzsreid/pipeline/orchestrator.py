@@ -13,7 +13,7 @@ from vlzsreid.identity.gim import GlobalIdentityManager
 from vlzsreid.identity.tid import TIDCache
 from vlzsreid.identity.topology import Topology
 from vlzsreid.io.video_source import open_source
-from vlzsreid.pipeline.draw import draw_tracks, encode_jpeg
+from vlzsreid.pipeline.draw import draw_tracks, encode_jpeg, encode_raw_jpeg
 from vlzsreid.pipeline.events import EventBus
 from vlzsreid.tracking.crop_selector import CropSelector
 from vlzsreid.tracking.service import TrackingService
@@ -34,6 +34,8 @@ class CameraRuntime:
     width: int = 0
     height: int = 0
     last_ts: float = 0.0
+    display_fps: float = 0.0
+    display_ts: float = 0.0
     error: str | None = None
 
 
@@ -43,6 +45,13 @@ class RuntimeState:
         self._jpegs: dict[str, bytes] = {}
         self._tracks: dict[str, list[dict]] = {}
         self._runtimes: dict[str, CameraRuntime] = {}
+        # Latest raw frame for the selected-camera display stream:
+        # camera_id -> (image, timestamp, frame_id, width, height)
+        self._raw: dict[str, tuple[Any, float, int, int, int]] = {}
+        # On-demand encoded raw JPEG, keyed by camera_id -> (frame_id, jpeg).
+        self._raw_jpegs: dict[str, tuple[int, bytes]] = {}
+        # Raw-stream measurement windows: camera_id -> [window_start, frames].
+        self._display_windows: dict[str, list[float]] = {}
 
     def init_camera(self, camera: CameraConfig) -> None:
         with self._lock:
@@ -92,11 +101,60 @@ class RuntimeState:
         with self._lock:
             return self._jpegs.get(camera_id)
 
+    def update_raw(self, camera_id: str, frame) -> None:
+        with self._lock:
+            self._raw[camera_id] = (
+                frame.image,
+                float(frame.timestamp),
+                int(frame.frame_id),
+                int(frame.width),
+                int(frame.height),
+            )
+
+    def get_raw(self, camera_id: str):
+        with self._lock:
+            return self._raw.get(camera_id)
+
+    def get_raw_jpeg(self, camera_id: str, max_width: int, quality: int) -> tuple[bytes | None, int]:
+        """Encode the latest raw frame at most once per frame_id.
+
+        Only cameras currently streamed by a browser call this, so idle
+        cameras never pay the JPEG cost.
+        """
+        with self._lock:
+            raw = self._raw.get(camera_id)
+            if raw is None:
+                return None, -1
+            image, _ts, frame_id, _w, _h = raw
+            cached = self._raw_jpegs.get(camera_id)
+            if cached is not None and cached[0] == frame_id:
+                return cached[1], frame_id
+        jpeg = encode_raw_jpeg(image, max_width=max_width, quality=quality)
+        with self._lock:
+            cached = self._raw_jpegs.get(camera_id)
+            if cached is None or frame_id >= cached[0]:
+                self._raw_jpegs[camera_id] = (frame_id, jpeg)
+        return jpeg, frame_id
+
+    def note_display_frame(self, camera_id: str) -> None:
+        """Measure the raw MJPEG delivery rate over one-second windows."""
+        now = time.time()
+        with self._lock:
+            runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
+            window = self._display_windows.setdefault(camera_id, [now, 0.0])
+            window[1] += 1.0
+            elapsed = now - window[0]
+            if elapsed >= 1.0:
+                runtime.display_fps = round(window[1] / elapsed, 1)
+                runtime.display_ts = now
+                self._display_windows[camera_id] = [now, 0.0]
+
     def tracks_snapshot(self) -> dict[str, list[dict]]:
         with self._lock:
             return {cid: [dict(t) for t in tracks] for cid, tracks in self._tracks.items()}
 
     def runtimes_snapshot(self) -> dict[str, dict[str, Any]]:
+        now = time.time()
         with self._lock:
             return {
                 cid: {
@@ -110,6 +168,8 @@ class RuntimeState:
                     "width": rt.width,
                     "height": rt.height,
                     "last_ts": round(rt.last_ts, 3),
+                    # Only report a live measurement; no viewer means no stream.
+                    "display_fps": round(rt.display_fps, 1) if now - rt.display_ts <= 2.0 else 0.0,
                     "error": rt.error,
                 }
                 for cid, rt in self._runtimes.items()
@@ -137,11 +197,15 @@ class CameraWorker(threading.Thread):
         self.gim = gim
         self.crop_selector = CropSelector(config.crop)
         self.tid = TIDCache(tau=float("inf"))
+        self._latest_frame = None
+        self._latest_frame_lock = threading.Lock()
+        self._source_done = threading.Event()
 
     def run(self) -> None:
         camera_id = self.camera.camera_id
         self.state.init_camera(self.camera)
         source = None
+        reader: threading.Thread | None = None
         try:
             force_synthetic = self.config.tracking.backend == "synthetic"
             source = open_source(self.camera, self.config.runtime, force_synthetic=force_synthetic)
@@ -157,67 +221,53 @@ class CameraWorker(threading.Thread):
                 }
             )
 
-            target_fps = max(0.5, float(self.config.runtime.target_fps))
-            period = 1.0 / target_fps
-            next_t = time.perf_counter()
-            fps_ema = 0.0
-            last_frame_time = time.perf_counter()
-            total_tracks = 0
+            reader = threading.Thread(
+                target=self._read_loop,
+                args=(source,),
+                name=f"reader-{camera_id}",
+                daemon=True,
+            )
+            reader.start()
+            self._detect_loop(service, backend)
 
+        except Exception as exc:  # noqa: BLE001 - surface pipeline failures on the dashboard
+            logger.exception("camera=%s worker failed", camera_id)
+            self.state.set_error(camera_id, str(exc))
+            self.bus.publish({"type": "camera_error", "camera_id": camera_id, "error": str(exc)})
+        finally:
+            if reader is not None:
+                reader.join(timeout=1.0)
+            if source is not None:
+                source.release()
+            self.bus.publish({"type": "camera_offline", "camera_id": camera_id})
+
+    def _read_loop(self, source) -> None:
+        """Decode at the source frame rate and publish the latest raw frame.
+
+        Detection runs independently at ``runtime.target_fps``.  The reader
+        keeps video time real-time; the browser raw stream samples
+        ``dashboard.display_fps`` and interpolates boxes client-side.  Reading
+        every source frame (rather than exactly display_fps) keeps file
+        playback from slowing down when the source is 25/30 fps.
+        """
+        camera_id = self.camera.camera_id
+        display_fps = max(1.0, float(self.config.dashboard.display_fps))
+        read_fps = float(getattr(source, "fps", 0.0) or 0.0)
+        if not (1.0 <= read_fps <= 120.0):
+            read_fps = display_fps
+        period = 1.0 / read_fps
+        next_t = time.perf_counter()
+        try:
             while not self.stop_event.is_set():
-                step = source.frame_step(target_fps) if self.config.runtime.frame_skip else 1
-                for _ in range(max(0, step - 1)):
-                    source.read()
                 frame = source.read()
                 if frame is None:
                     self.bus.publish({"type": "camera_done", "camera_id": camera_id})
                     break
                 if self.camera.time_offset:
                     frame.timestamp += float(self.camera.time_offset)
-
-                tracks, events = service.process(frame)
-                for event in events:
-                    event_type = event.get("type")
-                    if event_type == "track_started":
-                        total_tracks += 1
-                    if event_type == "track_ended":
-                        track_id = int(event.get("track", {}).get("track_id", -1))
-                        if self.gim is not None and track_id >= 0:
-                            self.gim.on_track_end(camera_id, track_id)
-                        if track_id >= 0:
-                            self.tid.remove(camera_id, track_id)
-                            self.crop_selector.remove(camera_id, track_id)
-                    self.bus.publish(event)
-
-                if self.gim is not None and self.embedder is not None:
-                    self._associate_identities(frame, tracks)
-
-                now = time.perf_counter()
-                dt = max(1e-6, now - last_frame_time)
-                inst_fps = 1.0 / dt
-                fps_ema = inst_fps if fps_ema <= 0 else 0.9 * fps_ema + 0.1 * inst_fps
-                last_frame_time = now
-
-                annotated = draw_tracks(
-                    frame.image,
-                    camera_id,
-                    tracks,
-                    fps=fps_ema,
-                    backend=backend.name,
-                    mode_label="GIM · global ID" if self.gim is not None else "M0 · tracking",
-                )
-                jpeg = encode_jpeg(annotated, quality=self.config.dashboard.jpeg_quality)
-                self.state.update(
-                    camera_id,
-                    jpeg,
-                    tracks,
-                    fps=fps_ema,
-                    frames=frame.frame_id,
-                    total_tracks=total_tracks,
-                    width=frame.width,
-                    height=frame.height,
-                    last_ts=frame.timestamp,
-                )
+                with self._latest_frame_lock:
+                    self._latest_frame = frame
+                self.state.update_raw(camera_id, frame)
 
                 next_t += period
                 sleep_for = next_t - time.perf_counter()
@@ -225,15 +275,83 @@ class CameraWorker(threading.Thread):
                     self.stop_event.wait(sleep_for)
                 else:
                     next_t = time.perf_counter()
-
-        except Exception as exc:  # noqa: BLE001 - surface pipeline failures on the dashboard
-            logger.exception("camera=%s worker failed", camera_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("camera=%s reader failed", camera_id)
             self.state.set_error(camera_id, str(exc))
             self.bus.publish({"type": "camera_error", "camera_id": camera_id, "error": str(exc)})
         finally:
-            if source is not None:
-                source.release()
-            self.bus.publish({"type": "camera_offline", "camera_id": camera_id})
+            self._source_done.set()
+
+    def _detect_loop(self, service: TrackingService, backend) -> None:
+        camera_id = self.camera.camera_id
+        target_fps = max(0.5, float(self.config.runtime.target_fps))
+        period = 1.0 / target_fps
+        next_t = time.perf_counter()
+        fps_ema = 0.0
+        last_frame_time = time.perf_counter()
+        total_tracks = 0
+        last_frame_id = -1
+
+        while not self.stop_event.is_set():
+            with self._latest_frame_lock:
+                frame = self._latest_frame
+            if frame is None or frame.frame_id == last_frame_id:
+                if self._source_done.is_set():
+                    break
+                self.stop_event.wait(min(period, 0.02))
+                continue
+            last_frame_id = frame.frame_id
+
+            tracks, events = service.process(frame)
+            for event in events:
+                event_type = event.get("type")
+                if event_type == "track_started":
+                    total_tracks += 1
+                if event_type == "track_ended":
+                    track_id = int(event.get("track", {}).get("track_id", -1))
+                    if self.gim is not None and track_id >= 0:
+                        self.gim.on_track_end(camera_id, track_id)
+                    if track_id >= 0:
+                        self.tid.remove(camera_id, track_id)
+                        self.crop_selector.remove(camera_id, track_id)
+                self.bus.publish(event)
+
+            if self.gim is not None and self.embedder is not None:
+                self._associate_identities(frame, tracks)
+
+            now = time.perf_counter()
+            dt = max(1e-6, now - last_frame_time)
+            inst_fps = 1.0 / dt
+            fps_ema = inst_fps if fps_ema <= 0 else 0.9 * fps_ema + 0.1 * inst_fps
+            last_frame_time = now
+
+            annotated = draw_tracks(
+                frame.image,
+                camera_id,
+                tracks,
+                fps=fps_ema,
+                backend=backend.name,
+                mode_label="GIM · global ID" if self.gim is not None else "M0 · tracking",
+            )
+            jpeg = encode_jpeg(annotated, quality=self.config.dashboard.jpeg_quality)
+            self.state.update(
+                camera_id,
+                jpeg,
+                tracks,
+                fps=fps_ema,
+                frames=frame.frame_id,
+                total_tracks=total_tracks,
+                width=frame.width,
+                height=frame.height,
+                last_ts=frame.timestamp,
+            )
+
+            next_t += period
+            sleep_for = next_t - time.perf_counter()
+            if sleep_for > 0:
+                self.stop_event.wait(sleep_for)
+            else:
+                next_t = time.perf_counter()
 
     def _associate_identities(self, frame, tracks: list[Track]) -> None:
         assert self.embedder is not None and self.gim is not None
@@ -365,6 +483,7 @@ class Orchestrator:
                     "width": runtime.get("width", 0),
                     "height": runtime.get("height", 0),
                     "last_ts": runtime.get("last_ts", 0.0),
+                    "display_fps": runtime.get("display_fps", 0.0),
                     "error": runtime.get("error"),
                 }
             )
@@ -378,6 +497,48 @@ class Orchestrator:
                 item["camera_id"] = camera_id
                 flat.append(item)
         return flat
+
+    def tracks_overlay(self) -> list[dict[str, Any]]:
+        """Tracks with normalized boxes for the browser overlay canvas.
+
+        ``bbox_norm`` is relative to the camera frame, so the client can map it
+        onto the resized raw stream without knowing the stream dimensions.
+        """
+        runtimes = self.state.runtimes_snapshot()
+        flat: list[dict[str, Any]] = []
+        for camera_id, tracks in self.state.tracks_snapshot().items():
+            runtime = runtimes.get(camera_id, {})
+            width = float(runtime.get("width") or 0.0)
+            height = float(runtime.get("height") or 0.0)
+            for track in tracks:
+                # Only active tracks are drawn.  Lost tracks are still in the
+                # 1 Hz snapshot/table, but including them here both clutters the
+                # overlay with ghost boxes and bloats the 5 Hz payload.
+                if track.get("state") != "active":
+                    continue
+                item = dict(track)
+                item["camera_id"] = camera_id
+                bbox = track.get("bbox") or []
+                if width > 0 and height > 0 and len(bbox) == 4:
+                    item["bbox_norm"] = [
+                        round(float(bbox[0]) / width, 5),
+                        round(float(bbox[1]) / height, 5),
+                        round(float(bbox[2]) / width, 5),
+                        round(float(bbox[3]) / height, 5),
+                    ]
+                flat.append(item)
+        return flat
+
+    def get_raw_jpeg(self, camera_id: str) -> tuple[bytes | None, int]:
+        dashboard = self.config.dashboard
+        return self.state.get_raw_jpeg(
+            camera_id,
+            max_width=int(dashboard.display_width),
+            quality=int(dashboard.display_quality),
+        )
+
+    def note_display_frame(self, camera_id: str) -> None:
+        self.state.note_display_frame(camera_id)
 
     def identities_snapshot(self) -> list[dict[str, Any]]:
         return self.gim.identities_snapshot() if self.gim is not None else []
@@ -417,6 +578,8 @@ class Orchestrator:
             "embedder": self.embedder.name if self.embedder is not None else None,
             "tile_fps": self.config.dashboard.tile_fps,
             "snapshot_fps": self.config.dashboard.snapshot_fps,
+            "display_target_fps": self.config.dashboard.display_fps,
+            "display_width": self.config.dashboard.display_width,
             "title": self.config.dashboard.title,
         }
 

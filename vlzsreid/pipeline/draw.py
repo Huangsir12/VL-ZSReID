@@ -108,3 +108,12 @@ def encode_jpeg(frame: np.ndarray, quality: int = 80) -> bytes:
     if not ok:
         raise RuntimeError("JPEG encoding failed")
     return buf.tobytes()
+
+
+def encode_raw_jpeg(frame: np.ndarray, max_width: int = 960, quality: int = 80) -> bytes:
+    """Downscale a raw camera frame for the client-side overlay stream."""
+    h, w = frame.shape[:2]
+    if max_width > 0 and w > max_width:
+        scale = float(max_width) / float(w)
+        frame = cv2.resize(frame, (int(max_width), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+    return encode_jpeg(frame, quality=quality)
