@@ -180,6 +180,8 @@ Key fields (see `configs/site6.yaml`):
 | `tracking.batch` | Share one YOLO model and batch all camera frames (default true) |
 | `tracking.imgsz` | YOLO inference size (default 640) |
 | `tracking.max_age` | Frames before a lost track is ended |
+| `runtime.decode_threads` | FFmpeg decode threads per camera (default 1 for six streams) |
+| `gim.associate_fps` | New-track CLIP/GIM rate; TID hits still apply every frame (default 5) |
 | `dashboard.box_sync` | `exact` (frame-exact, one inference cycle delay) or `latest` |
 | `embedding.backend` | `auto` / `clip` / `mock` |
 | `embedding.model` | CLIP model id (ViT-B/32 default) |
@@ -230,8 +232,8 @@ Verified in the current CPU-only WSL session:
   measured detect FPS and display FPS so the actual rate is visible.
 - Data prep scripts: `audit_labels`, `prepare_detector_dataset`,
   `prepare_reid_data`, `extract_clip_features` (mock smoke), trainer `--dry-run`.
-- API smoke tests and unit tests: **35 passed, 1 skipped** (ReID-head test
-  requires torch).
+- API smoke tests and unit tests: **41 passed** (including batch scheduler,
+  ByteTrack 8.4.225 wiring, exact/latest display sync).
 
 Not yet executed in this session:
 
@@ -282,9 +284,11 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
 ## Troubleshooting: black camera tiles
 
 - If a tile is black and shows the camera id as text, the `<img>` failed to
-  load. The dashboard now keeps at most 2 long-lived streams (selected
-  cameras), so the browser's ~6 HTTP/1.1 connections-per-host limit is no
-  longer the cause. Hard-refresh (`Ctrl+F5`) after updating the static files.
+  load. The dashboard keeps at most 2 long-lived streams and now reuses the
+  surviving card when switching cameras instead of rebuilding both; it also
+  retries a stream twice if no frame arrives. Hard-refresh (`Ctrl+F5`) after
+  updating static files. Server logs now print `display stream start/end` for
+  every stream, which shows whether the browser actually opened the new one.
 - Test the server directly:
   ```bash
   curl -o /tmp/cam.jpg http://127.0.0.1:6006/snapshot/cam_01.jpg
@@ -311,6 +315,17 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
   footer shows inference ms/device. GPU utilisation and VRAM should rise; if
   the Batch metric stays at `1 ×`, the camera loops are not converging on one
   tick — check the log and the Detect FPS.
+- Each video card shows `det / dec / view / gim` values:
+  - `dec` is the actual source decode FPS. If `dec` is well below 25, the CPU
+    cannot decode six streams in real time; batch inference cannot fix that.
+    Use lower-resolution files/substreams, or tune `runtime.decode_threads`
+    (1–2 is usually best for six 1440p streams).
+  - If `dec` ≈ 25 but `det` is low, check **Batch** and the footer `infer_ms`.
+    A missing Batch value means the shared detector fell back to per-camera
+    mode; check the startup log. High `infer_ms` with `device=cpu` means YOLO
+    is not on GPU.
+  - `gim` is the per-frame GIM cost. New-track CLIP/GIM is throttled to
+    `gim.associate_fps` (5) so it cannot block every detection frame.
 - Six 1920x1440/25 FPS files can saturate CPU decode on a shared 16 vCPU box.
   For the demo, transcode once to 960x720 (or use the camera substream at the
   real site); this keeps motion real-time and reduces network bandwidth:

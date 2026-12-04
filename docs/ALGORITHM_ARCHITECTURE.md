@@ -561,6 +561,8 @@ S = cosine(e_q, e_i)
 - FastAPI + WebSocket；静态 HTML/JS（无构建步骤）。
 - 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”；一个共享 batch 检测线程按 `runtime.target_fps=25` 收集各路最新帧，一次 YOLO 推理生成 6 路检测，再由每路相机线程更新自己的 ByteTrack、GIM 和状态；显示与检测解耦，检测慢只会让框更新变慢，不会拖慢视频。
 - Reader 用绝对墙钟进度控制解码节奏；落后时不再 sleep，直接读下一帧追上来，避免累计慢放。
+- 每路解码线程数 `runtime.decode_threads` 默认 1，避免 6 路 1440p 各自多线程解码造成 CPU 线程超卖。
+- 新轨迹的 crop/CLIP/GIM 降到 `gim.associate_fps=5`；TID 命中的全局 ID 仍每帧应用，不占用检测关键路径。卡片显示 `det/dec/view/gim` 便于定位瓶颈。
 - 检测线程不再编码 1440p 烧框 JPEG，避免 25 FPS × 6 路时把 CPU 吃满；`/snapshot`、`/video` 改为按需绘制/编码。
 - 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=25`、`display_width=960`）。`box_sync=exact` 时从检测帧缓存取帧并画该帧对应的 bbox，再编码，画面与框严格同帧；`latest` 时用最新原始帧 + 最新 bbox。
 - 显示流实际发送帧率在 MJPEG 生成器中按 1s 窗口统计，闲置 2s 后归零；检测 FPS 由检测线程 EMA 统计。
@@ -958,8 +960,8 @@ VL-zsReID/
 - 共享批量检测：一个 YOLO 模型、一次 6 帧推理；快速 fake predictor 实测
   batch=6、24.95 batch/s、各路检测 ~25 FPS。ByteTrack 适配已在
   ultralytics 8.4.225 上验证，真实 6 帧 batch predict 在 CPU 上验证通过。
-- `pytest -q`：40 passed（含 vector store、TCFG、topology、TID、crop、GIM、
-  API、batch 调度、ByteTrack 适配；torch 相关测试在安装 torch 后运行）。
+- `pytest -q`：41 passed（含 vector store、TCFG、topology、TID、crop、GIM、
+  API、batch 调度、ByteTrack 适配、exact/latest 显示同步；torch 测试已运行）。
 
 **M1 待 GPU 验证**：
 

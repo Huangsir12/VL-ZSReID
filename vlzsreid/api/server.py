@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from vlzsreid.core.config import AppConfig
 from vlzsreid.pipeline.orchestrator import Orchestrator
 
 DASHBOARD_DIR = Path(__file__).resolve().parents[1] / "dashboard"
+logger = logging.getLogger(__name__)
 
 
 def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
@@ -129,26 +131,38 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
             boundary = b"--frame\r\n"
             period = 1.0 / fps
             next_t = time.perf_counter()
-            while True:
-                if await request.is_disconnected():
-                    break
-                jpeg, frame_id = await asyncio.to_thread(orchestrator.get_display_jpeg, camera_id)
-                if jpeg:
-                    orchestrator.note_display_frame(camera_id, frame_id)
-                    yield (
-                        boundary
-                        + b"Content-Type: image/jpeg\r\nContent-Length: "
-                        + str(len(jpeg)).encode("ascii")
-                        + b"\r\n\r\n"
-                        + jpeg
-                        + b"\r\n"
-                    )
-                next_t += period
-                sleep_for = next_t - time.perf_counter()
-                if sleep_for > 0:
-                    await asyncio.sleep(sleep_for)
-                else:
-                    next_t = time.perf_counter()
+            sent = 0
+            logger.info("display stream start camera=%s", camera_id)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        jpeg, frame_id = await asyncio.to_thread(
+                            orchestrator.get_display_jpeg, camera_id
+                        )
+                    except Exception:  # noqa: BLE001 - one bad frame must not kill the stream
+                        logger.exception("display encode failed camera=%s", camera_id)
+                        jpeg, frame_id = None, -1
+                    if jpeg:
+                        orchestrator.note_display_frame(camera_id, frame_id)
+                        sent += 1
+                        yield (
+                            boundary
+                            + b"Content-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(jpeg)).encode("ascii")
+                            + b"\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+                    next_t += period
+                    sleep_for = next_t - time.perf_counter()
+                    if sleep_for > 0:
+                        await asyncio.sleep(sleep_for)
+                    else:
+                        next_t = time.perf_counter()
+            finally:
+                logger.info("display stream end camera=%s sent=%d", camera_id, sent)
 
         return StreamingResponse(
             frame_generator(),

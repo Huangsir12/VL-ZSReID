@@ -8,6 +8,7 @@ runtime:
   loop: false
   synthetic_fallback: false
   frame_skip: true
+  decode_threads: 1       # 6 concurrent 1440p decoders: avoid thread oversubscription
 
 tracking:
   backend: auto             # YOLO11n + ByteTrack on AutoDL; motion fallback locally
@@ -77,6 +78,8 @@ gim:
   allow_concurrent_cameras: true
   score_mode: appearance_kernel
   name_prefix: "P"
+  # New-track crop collection/CLIP/GIM at 5 Hz; TID hits still apply every frame.
+  associate_fps: 5
 
 dashboard:
   host: 0.0.0.0

@@ -118,7 +118,16 @@ h1 { font-size: 20px; margin: 0; letter-spacing: 0.2px; }
   font-size: 12.5px;
 }
 .video-head .video-id { font-family: var(--mono); font-weight: 700; }
-.video-head .video-meta { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.video-head .video-meta {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 55%;
+}
 .video-head .badge {
   font-family: var(--mono);
   font-size: 10.5px;

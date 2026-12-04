@@ -18,6 +18,9 @@ class RuntimeConfig:
     loop: bool = False
     synthetic_fallback: bool = True
     frame_skip: bool = True
+    # FFmpeg decoder threads per camera.  1-2 avoids oversubscription when six
+    # 1440p streams decode concurrently.
+    decode_threads: int = 1
 
 
 @dataclass
@@ -109,6 +112,9 @@ class GIMConfig:
     allow_concurrent_cameras: bool = True
     score_mode: str = "appearance_kernel"  # appearance_kernel | full_vector
     name_prefix: str = "P"
+    # New-track crop collection / CLIP / GIM runs at this rate, independent of
+    # the 25 FPS detector.  Cached TID hits are still applied every frame.
+    associate_fps: float = 5.0
 
 
 @dataclass
@@ -228,6 +234,8 @@ def load_config(path: str | Path) -> AppConfig:
         raise ValueError("dashboard.port must be positive")
     if dashboard.box_sync not in {"exact", "latest"}:
         raise ValueError(f"dashboard.box_sync must be exact|latest, got {dashboard.box_sync!r}")
+    if gim.associate_fps <= 0:
+        raise ValueError(f"gim.associate_fps must be positive, got {gim.associate_fps!r}")
 
     return AppConfig(
         runtime=runtime,

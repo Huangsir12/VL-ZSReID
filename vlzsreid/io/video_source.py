@@ -33,6 +33,7 @@ class VideoSource:
         source: str,
         fps: float | None = None,
         loop: bool = False,
+        decode_threads: int = 1,
     ):
         self.camera_id = camera_id
         self.source = source
@@ -44,6 +45,8 @@ class VideoSource:
         if not self._cap.isOpened():
             self._cap.release()
             raise OSError(f"Unable to open video source for {camera_id}: {source}")
+        if decode_threads and int(decode_threads) > 0:
+            self._cap.set(cv2.CAP_PROP_N_THREADS, int(decode_threads))
 
         src_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
         if not (1.0 <= src_fps <= 240.0):
@@ -138,6 +141,7 @@ def open_source(
             source=camera.source,
             fps=camera.fps,
             loop=runtime.loop,
+            decode_threads=runtime.decode_threads,
         )
     except OSError:
         if not runtime.synthetic_fallback:

@@ -29,6 +29,9 @@ class CameraRuntime:
     source_desc: str = ""
     backend: str = ""
     fps: float = 0.0
+    decode_fps: float = 0.0
+    decode_ts: float = 0.0
+    gim_ms: float = 0.0
     frames: int = 0
     active_tracks: int = 0
     total_tracks: int = 0
@@ -62,6 +65,8 @@ class RuntimeState:
         # inflate the displayed FPS.
         self._display_windows: dict[str, list[float]] = {}
         self._display_last_frames: dict[str, int] = {}
+        # Source decode measurement windows: camera_id -> [window_start, frames].
+        self._decode_windows: dict[str, list[float]] = {}
 
     def init_camera(self, camera: CameraConfig) -> None:
         with self._lock:
@@ -82,6 +87,7 @@ class RuntimeState:
         height: int,
         last_ts: float,
         image: Any | None = None,
+        gim_ms: float = 0.0,
     ) -> None:
         with self._lock:
             track_dicts = [t.to_dict() for t in tracks]
@@ -100,6 +106,7 @@ class RuntimeState:
                 )
             runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
             runtime.fps = round(float(fps), 2)
+            runtime.gim_ms = round(float(gim_ms), 1)
             runtime.frames = int(frames)
             runtime.active_tracks = len([t for t in tracks if t.state == "active"])
             runtime.total_tracks = int(total_tracks)
@@ -191,6 +198,19 @@ class RuntimeState:
                 self._display_jpegs[camera_id] = (key, jpeg)
         return jpeg, frame_id
 
+    def note_decode_frame(self, camera_id: str) -> None:
+        """Measure how many source frames the reader actually decodes per second."""
+        now = time.time()
+        with self._lock:
+            runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
+            window = self._decode_windows.setdefault(camera_id, [now, 0.0])
+            window[1] += 1.0
+            elapsed = now - window[0]
+            if elapsed >= 1.0:
+                runtime.decode_fps = round(window[1] / elapsed, 1)
+                runtime.decode_ts = now
+                self._decode_windows[camera_id] = [now, 0.0]
+
     def note_display_frame(self, camera_id: str, frame_id: int) -> None:
         """Measure unique displayed frames over one-second windows.
 
@@ -225,6 +245,8 @@ class RuntimeState:
                     "source": rt.source_desc,
                     "backend": rt.backend,
                     "fps": rt.fps,
+                    "decode_fps": round(rt.decode_fps, 1) if now - rt.decode_ts <= 2.0 else 0.0,
+                    "gim_ms": rt.gim_ms,
                     "frames": rt.frames,
                     "active_tracks": rt.active_tracks,
                     "total_tracks": rt.total_tracks,
@@ -357,6 +379,7 @@ class CameraWorker(threading.Thread):
                 with self._latest_frame_lock:
                     self._latest_frame = frame
                 self.state.update_raw(camera_id, frame)
+                self.state.note_decode_frame(camera_id)
 
                 # Wall-clock due time for this source frame.  Negative means we
                 # are behind and should read the next frame immediately.
@@ -377,6 +400,13 @@ class CameraWorker(threading.Thread):
         period = 1.0 / target_fps
         next_t = time.perf_counter()
         fps_ema = 0.0
+        gim_ema_ms = 0.0
+        gim_interval = (
+            1.0 / max(0.1, float(self.config.gim.associate_fps))
+            if self.gim is not None
+            else 0.0
+        )
+        last_gim_assoc = 0.0
         last_frame_time = time.perf_counter()
         total_tracks = 0
         last_frame_id = -1
@@ -424,8 +454,14 @@ class CameraWorker(threading.Thread):
                         self.crop_selector.remove(camera_id, track_id)
                 self.bus.publish(event)
 
+            gim_start = time.perf_counter()
             if self.gim is not None and self.embedder is not None:
-                self._associate_identities(frame, tracks)
+                allow_new = (gim_start - last_gim_assoc) >= gim_interval
+                if allow_new:
+                    last_gim_assoc = gim_start
+                self._associate_identities(frame, tracks, allow_new=allow_new)
+            gim_ms = (time.perf_counter() - gim_start) * 1000.0
+            gim_ema_ms = gim_ms if gim_ema_ms <= 0 else 0.9 * gim_ema_ms + 0.1 * gim_ms
 
             now = time.perf_counter()
             dt = max(1e-6, now - last_frame_time)
@@ -443,6 +479,7 @@ class CameraWorker(threading.Thread):
                 height=frame.height,
                 last_ts=frame.timestamp,
                 image=frame.image,
+                gim_ms=gim_ema_ms,
             )
 
             if not paced_by_detector:
@@ -455,7 +492,7 @@ class CameraWorker(threading.Thread):
             # With the shared batch detector, the detector thread owns the
             # cadence; sleeping here would desynchronise the camera loops.
 
-    def _associate_identities(self, frame, tracks: list[Track]) -> None:
+    def _associate_identities(self, frame, tracks: list[Track], *, allow_new: bool = True) -> None:
         assert self.embedder is not None and self.gim is not None
         camera_id = self.camera.camera_id
         for track in tracks:
@@ -464,6 +501,8 @@ class CameraWorker(threading.Thread):
                 track.global_id = cached
                 if track.identity_state == "new":
                     track.identity_state = "confirmed"
+                continue
+            if not allow_new:
                 continue
             if track.state != "active":
                 continue
@@ -614,6 +653,8 @@ class Orchestrator:
                     "backend": runtime.get("backend", ""),
                     "location": camera.location,
                     "fps": runtime.get("fps", 0.0),
+                    "decode_fps": runtime.get("decode_fps", 0.0),
+                    "gim_ms": runtime.get("gim_ms", 0.0),
                     "frames": runtime.get("frames", 0),
                     "active_tracks": runtime.get("active_tracks", 0),
                     "total_tracks": runtime.get("total_tracks", 0),

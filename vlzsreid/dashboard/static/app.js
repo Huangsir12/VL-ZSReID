@@ -135,7 +135,8 @@ function updateCameraRows(cameras) {
       if (cam.error) {
         sub.textContent = cam.error;
       } else {
-        sub.textContent = `${cam.backend || "waiting"} · ${Number(cam.fps || 0).toFixed(1)} fps · ${cam.active_tracks || 0} active / ${cam.total_tracks || 0} total`;
+        const decodeFps = Number(cam.decode_fps || 0);
+        sub.textContent = `${cam.backend || "waiting"} · det ${Number(cam.fps || 0).toFixed(1)} / dec ${decodeFps > 0 ? decodeFps.toFixed(1) : "–"} fps · ${cam.active_tracks || 0} active / ${cam.total_tracks || 0} total`;
       }
     }
     if (stateEl) {
@@ -165,8 +166,12 @@ function updateVideoHeaders(cameras) {
     if (meta) {
       const viewFps = Number(cam.display_fps || 0);
       const viewText = viewFps > 0 ? viewFps.toFixed(1) : "–";
-      const targetFps = Number(state.displayFps || 20);
-      meta.textContent = `det ${Number(cam.fps || 0).toFixed(1)} fps · view ${viewText}/${targetFps} fps · ${cam.active_tracks || 0} tracks`;
+      const decodeFps = Number(cam.decode_fps || 0);
+      const decodeText = decodeFps > 0 ? decodeFps.toFixed(1) : "–";
+      const targetFps = Number(state.displayFps || 25);
+      const gimMs = Number(cam.gim_ms || 0);
+      meta.textContent = `det ${Number(cam.fps || 0).toFixed(1)} · dec ${decodeText} · view ${viewText}/${targetFps} fps · gim ${gimMs.toFixed(1)}ms · ${cam.active_tracks || 0} tracks`;
+      meta.title = `detect ${Number(cam.fps || 0).toFixed(2)} FPS, decode ${decodeText} FPS, display ${viewText}/${targetFps} FPS, GIM ${gimMs.toFixed(1)} ms, ${cam.active_tracks || 0} active tracks`;
     }
     if (errorBox) {
       if (cam.error) {
@@ -180,6 +185,57 @@ function updateVideoHeaders(cameras) {
   }
 }
 
+const BLANK_STREAM =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+
+function createVideoCard(cam) {
+  const card = document.createElement("article");
+  card.className = "video-card";
+  card.dataset.cameraId = cam.camera_id;
+  card.innerHTML = `
+    <div class="video-head">
+      <span class="cam-dot"></span>
+      <span class="video-id">${escapeHtml(cam.camera_id)}</span>
+      <span class="badge">${escapeHtml(cam.backend || "waiting")}</span>
+      <span class="video-meta">-- fps · -- tracks</span>
+      <a class="mjpeg-link" href="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg" target="_blank" rel="noopener">display MJPEG</a>
+    </div>
+    <div class="video-view">
+      <img class="cam-stream" alt="" src="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg?t=${Date.now()}" />
+    </div>
+    <div class="camera-error" hidden></div>
+  `;
+  armStreamWatchdog(card, cam.camera_id);
+  return card;
+}
+
+function armStreamWatchdog(card, cameraId) {
+  const img = card.querySelector("img.cam-stream");
+  if (!img) return;
+  card.dataset.retries = "0";
+  clearTimeout(card._streamTimer);
+  const check = () => {
+    if (state.videoEls.get(cameraId) !== card) return;
+    if (img.naturalWidth > 0) return;
+    const retries = Number(card.dataset.retries || 0);
+    if (retries >= 2) return;
+    card.dataset.retries = String(retries + 1);
+    img.src = `/rawvideo/${encodeURIComponent(cameraId)}.mjpg?t=${Date.now()}`;
+    card._streamTimer = setTimeout(check, 3500);
+  };
+  card._streamTimer = setTimeout(check, 3000);
+}
+
+function dropVideoCard(cameraId) {
+  const card = state.videoEls.get(cameraId);
+  if (!card) return;
+  clearTimeout(card._streamTimer);
+  const img = card.querySelector("img.cam-stream");
+  if (img) img.src = BLANK_STREAM;
+  card.remove();
+  state.videoEls.delete(cameraId);
+}
+
 function renderVideoStage(force) {
   const stage = $("video-stage");
   if (!stage) return;
@@ -191,39 +247,34 @@ function renderVideoStage(force) {
     return;
   }
 
-  // Abort old MJPEG streams before rebuilding.
-  for (const img of stage.querySelectorAll("img")) {
-    img.removeAttribute("src");
+  const selectedIds = new Set(selected.map((cam) => cam.camera_id));
+
+  // Do not rebuild the whole stage on a camera switch: keep the surviving
+  // MJPEG connection alive and only start a stream for the newly selected
+  // camera. Rebuilding both images was leaking/aborting MJPEG connections and
+  // could leave every tile black after a few clicks.
+  for (const cameraId of [...state.videoEls.keys()]) {
+    if (!selectedIds.has(cameraId)) dropVideoCard(cameraId);
   }
-  state.videoEls.clear();
-  stage.innerHTML = "";
+
   stage.className = `video-stage count-${selected.length}`;
   state.videoKey = key;
 
   if (!selected.length) {
     stage.innerHTML = '<div class="empty">Select up to 2 cameras to view tracking video.</div>';
+    state.videoEls.clear();
     return;
   }
+  for (const empty of stage.querySelectorAll(".empty")) empty.remove();
 
   for (const cam of selected) {
-    const card = document.createElement("article");
-    card.className = "video-card";
-    card.dataset.cameraId = cam.camera_id;
-    card.innerHTML = `
-      <div class="video-head">
-        <span class="cam-dot"></span>
-        <span class="video-id">${escapeHtml(cam.camera_id)}</span>
-        <span class="badge">${escapeHtml(cam.backend || "waiting")}</span>
-        <span class="video-meta">-- fps · -- tracks</span>
-        <a class="mjpeg-link" href="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg" target="_blank" rel="noopener">display MJPEG</a>
-      </div>
-      <div class="video-view">
-        <img class="cam-stream" alt="" src="/rawvideo/${encodeURIComponent(cam.camera_id)}.mjpg?t=${Date.now()}" />
-      </div>
-      <div class="camera-error" hidden></div>
-    `;
+    let card = state.videoEls.get(cam.camera_id);
+    if (!card) {
+      card = createVideoCard(cam);
+      state.videoEls.set(cam.camera_id, card);
+    }
+    // appendChild also fixes the top/bottom order after a FIFO replacement.
     stage.appendChild(card);
-    state.videoEls.set(cam.camera_id, card);
   }
   updateVideoHeaders(state.cameras);
 }
