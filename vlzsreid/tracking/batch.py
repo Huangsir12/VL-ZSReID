@@ -40,7 +40,7 @@ class BatchDetectionScheduler:
         *,
         target_fps: float,
         expected_cameras: int,
-        gather_s: float = 0.005,
+        gather_s: float = 0.02,
         submit_timeout_s: float = 60.0,
     ):
         self._predict_fn = predict_fn
@@ -191,6 +191,9 @@ class SharedBatchYoloDetector:
             self._predict,
             target_fps=target_fps,
             expected_cameras=expected_cameras,
+            # Camera loops finish their ByteTrack/GIM work at slightly different
+            # times; waiting up to half a 25 FPS period keeps the batch full.
+            gather_s=0.02,
         )
         logger.info(
             "shared batch detector model=%s device=%s expected_cameras=%d target_fps=%.1f imgsz=%d",

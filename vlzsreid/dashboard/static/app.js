@@ -170,8 +170,10 @@ function updateVideoHeaders(cameras) {
       const decodeText = decodeFps > 0 ? decodeFps.toFixed(1) : "–";
       const targetFps = Number(state.displayFps || 25);
       const gimMs = Number(cam.gim_ms || 0);
-      meta.textContent = `det ${Number(cam.fps || 0).toFixed(1)} · dec ${decodeText} · view ${viewText}/${targetFps} fps · gim ${gimMs.toFixed(1)}ms · ${cam.active_tracks || 0} tracks`;
-      meta.title = `detect ${Number(cam.fps || 0).toFixed(2)} FPS, decode ${decodeText} FPS, display ${viewText}/${targetFps} FPS, GIM ${gimMs.toFixed(1)} ms, ${cam.active_tracks || 0} active tracks`;
+      const kbps = Number(cam.display_kBps || 0);
+      const fallback = card.dataset.stream === "snapshot" ? " · snapshot fallback" : "";
+      meta.textContent = `det ${Number(cam.fps || 0).toFixed(1)} · dec ${decodeText} · view ${viewText}/${targetFps} fps · gim ${gimMs.toFixed(1)}ms · ${kbps.toFixed(0)}KB/s · ${cam.active_tracks || 0} tracks${fallback}`;
+      meta.title = `detect ${Number(cam.fps || 0).toFixed(2)} FPS, decode ${decodeText} FPS, display ${viewText}/${targetFps} FPS, GIM ${gimMs.toFixed(1)} ms, display ${kbps.toFixed(0)} KB/s, ${cam.active_tracks || 0} active tracks${fallback}`;
     }
     if (errorBox) {
       if (cam.error) {
@@ -209,6 +211,34 @@ function createVideoCard(cam) {
   return card;
 }
 
+function startSnapshotFallback(card, cameraId) {
+  if (card._snapshotTimer) return;
+  clearTimeout(card._streamTimer);
+  card.dataset.stream = "snapshot";
+  const img = card.querySelector("img.cam-stream");
+  if (!img) return;
+  img.removeAttribute("src");
+  const tick = async () => {
+    if (state.videoEls.get(cameraId) !== card) return;
+    try {
+      const res = await fetch(`/snapshot/${encodeURIComponent(cameraId)}.jpg?t=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const previous = img.dataset.blobUrl;
+      img.src = url;
+      img.dataset.blobUrl = url;
+      if (previous) setTimeout(() => URL.revokeObjectURL(previous), 1000);
+    } catch (_) {
+      // keep retrying at the poll interval
+    }
+  };
+  tick();
+  card._snapshotTimer = setInterval(tick, 150);
+}
+
 function armStreamWatchdog(card, cameraId) {
   const img = card.querySelector("img.cam-stream");
   if (!img) return;
@@ -216,22 +246,30 @@ function armStreamWatchdog(card, cameraId) {
   clearTimeout(card._streamTimer);
   const check = () => {
     if (state.videoEls.get(cameraId) !== card) return;
+    if (card.dataset.stream === "snapshot") return;
     if (img.naturalWidth > 0) return;
     const retries = Number(card.dataset.retries || 0);
-    if (retries >= 2) return;
+    if (retries >= 1) {
+      startSnapshotFallback(card, cameraId);
+      return;
+    }
     card.dataset.retries = String(retries + 1);
     img.src = `/rawvideo/${encodeURIComponent(cameraId)}.mjpg?t=${Date.now()}`;
-    card._streamTimer = setTimeout(check, 3500);
+    card._streamTimer = setTimeout(check, 2500);
   };
-  card._streamTimer = setTimeout(check, 3000);
+  card._streamTimer = setTimeout(check, 2000);
 }
 
 function dropVideoCard(cameraId) {
   const card = state.videoEls.get(cameraId);
   if (!card) return;
   clearTimeout(card._streamTimer);
+  clearInterval(card._snapshotTimer);
   const img = card.querySelector("img.cam-stream");
-  if (img) img.src = BLANK_STREAM;
+  if (img) {
+    img.src = BLANK_STREAM;
+    if (img.dataset.blobUrl) URL.revokeObjectURL(img.dataset.blobUrl);
+  }
   card.remove();
   state.videoEls.delete(cameraId);
 }

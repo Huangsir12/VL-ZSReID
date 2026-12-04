@@ -315,7 +315,7 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
   footer shows inference ms/device. GPU utilisation and VRAM should rise; if
   the Batch metric stays at `1 ×`, the camera loops are not converging on one
   tick — check the log and the Detect FPS.
-- Each video card shows `det / dec / view / gim` values:
+- Each video card shows `det / dec / view / gim / KB/s` values:
   - `dec` is the actual source decode FPS. If `dec` is well below 25, the CPU
     cannot decode six streams in real time; batch inference cannot fix that.
     Use lower-resolution files/substreams, or tune `runtime.decode_threads`
@@ -323,9 +323,17 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
   - If `dec` ≈ 25 but `det` is low, check **Batch** and the footer `infer_ms`.
     A missing Batch value means the shared detector fell back to per-camera
     mode; check the startup log. High `infer_ms` with `device=cpu` means YOLO
-    is not on GPU.
+    is not on GPU. `det` close to 23–25 with `dec` ≈ 25 is essentially
+    source-limited; a 1–2 FPS gap is frame-phase overhead, not an 8 FPS failure.
   - `gim` is the per-frame GIM cost. New-track CLIP/GIM is throttled to
     `gim.associate_fps` (5) so it cannot block every detection frame.
+  - `view` is the unique-frames rate actually delivered by the display stream,
+    and `KB/s` is its JPEG bandwidth. If `view` is far below `det` while
+    `KB/s` is near the link limit, the **video stream/network** is the
+    bottleneck (common over SSH/port forwarding), not detection. Reduce
+    `dashboard.display_width` (720 → 640 → 480), `display_quality`, or the
+    number of simultaneously viewed cameras. 25 FPS × 2 MJPEG streams at
+    960/80 can require several MB/s.
 - Six 1920x1440/25 FPS files can saturate CPU decode on a shared 16 vCPU box.
   For the demo, transcode once to 960x720 (or use the camera substream at the
   real site); this keeps motion real-time and reduces network bandwidth:

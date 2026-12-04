@@ -90,8 +90,8 @@ dashboard:
   # the newest frame at display_fps (25) with boxes burned into the same image,
   # so the boxes always match the displayed frame.
   display_fps: 25
-  display_width: 960
-  display_quality: 80
+  display_width: 720
+  display_quality: 70
   # exact: boxes and image come from the same detection frame (frame-exact,
   #        display is delayed by one inference cycle).
   # latest: newest boxes on newest raw frame (lower latency, boxes lag 1-2 frames).

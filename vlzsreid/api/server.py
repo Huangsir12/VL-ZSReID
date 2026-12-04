@@ -145,7 +145,7 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
                         logger.exception("display encode failed camera=%s", camera_id)
                         jpeg, frame_id = None, -1
                     if jpeg:
-                        orchestrator.note_display_frame(camera_id, frame_id)
+                        orchestrator.note_display_frame(camera_id, frame_id, len(jpeg))
                         sent += 1
                         yield (
                             boundary

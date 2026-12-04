@@ -39,6 +39,7 @@ class CameraRuntime:
     height: int = 0
     last_ts: float = 0.0
     display_fps: float = 0.0
+    display_kBps: float = 0.0
     display_ts: float = 0.0
     error: str | None = None
 
@@ -211,8 +212,8 @@ class RuntimeState:
                 runtime.decode_ts = now
                 self._decode_windows[camera_id] = [now, 0.0]
 
-    def note_display_frame(self, camera_id: str, frame_id: int) -> None:
-        """Measure unique displayed frames over one-second windows.
+    def note_display_frame(self, camera_id: str, frame_id: int, nbytes: int = 0) -> None:
+        """Measure unique displayed frames and JPEG bandwidth per second.
 
         In ``box_sync=exact`` mode the endpoint may re-send the last detection
         frame while waiting for the next one; counting frame_ids prevents that
@@ -222,15 +223,17 @@ class RuntimeState:
         frame_id = int(frame_id)
         with self._lock:
             runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
-            window = self._display_windows.setdefault(camera_id, [now, 0.0])
+            window = self._display_windows.setdefault(camera_id, [now, 0.0, 0.0])
+            window[2] += float(nbytes)
             if self._display_last_frames.get(camera_id, -1) != frame_id:
                 self._display_last_frames[camera_id] = frame_id
                 window[1] += 1.0
             elapsed = now - window[0]
             if elapsed >= 1.0:
                 runtime.display_fps = round(window[1] / elapsed, 1)
+                runtime.display_kBps = round(window[2] / 1024.0 / elapsed, 1)
                 runtime.display_ts = now
-                self._display_windows[camera_id] = [now, 0.0]
+                self._display_windows[camera_id] = [now, 0.0, 0.0]
 
     def tracks_snapshot(self) -> dict[str, list[dict]]:
         with self._lock:
@@ -255,6 +258,7 @@ class RuntimeState:
                     "last_ts": round(rt.last_ts, 3),
                     # Only report a live measurement; no viewer means no stream.
                     "display_fps": round(rt.display_fps, 1) if now - rt.display_ts <= 2.0 else 0.0,
+                    "display_kBps": round(rt.display_kBps, 1) if now - rt.display_ts <= 2.0 else 0.0,
                     "error": rt.error,
                 }
                 for cid, rt in self._runtimes.items()
@@ -662,6 +666,7 @@ class Orchestrator:
                     "height": runtime.get("height", 0),
                     "last_ts": runtime.get("last_ts", 0.0),
                     "display_fps": runtime.get("display_fps", 0.0),
+                    "display_kBps": runtime.get("display_kBps", 0.0),
                     "error": runtime.get("error"),
                 }
             )
@@ -685,8 +690,8 @@ class Orchestrator:
             exact=dashboard.box_sync == "exact",
         )
 
-    def note_display_frame(self, camera_id: str, frame_id: int) -> None:
-        self.state.note_display_frame(camera_id, frame_id)
+    def note_display_frame(self, camera_id: str, frame_id: int, nbytes: int = 0) -> None:
+        self.state.note_display_frame(camera_id, frame_id, nbytes)
 
     def identities_snapshot(self) -> list[dict[str, Any]]:
         return self.gim.identities_snapshot() if self.gim is not None else []
