@@ -460,7 +460,8 @@ function applySnapshot(data) {
   const batch = data.batch
     ? ` · batch ${data.batch.last_batch_size}cam ${Number(data.batch.batch_fps || 0).toFixed(1)}Hz ${Number(data.batch.infer_ms || 0).toFixed(1)}ms (${data.batch.device})`
     : "";
-  setText("footer-mode", `backend: ${backends.length ? backends.join(", ") : "-"}${embedder}${batch}`);
+  const sync = data.box_sync ? ` · box sync: ${data.box_sync}` : "";
+  setText("footer-mode", `backend: ${backends.length ? backends.join(", ") : "-"}${embedder}${batch}${sync}`);
 }
 
 async function fetchSnapshot() {

@@ -180,6 +180,7 @@ Key fields (see `configs/site6.yaml`):
 | `tracking.batch` | Share one YOLO model and batch all camera frames (default true) |
 | `tracking.imgsz` | YOLO inference size (default 640) |
 | `tracking.max_age` | Frames before a lost track is ended |
+| `dashboard.box_sync` | `exact` (frame-exact, one inference cycle delay) or `latest` |
 | `embedding.backend` | `auto` / `clip` / `mock` |
 | `embedding.model` | CLIP model id (ViT-B/32 default) |
 | `crop.policy` | `best_after_k` / `first` |
@@ -204,7 +205,7 @@ Key fields (see `configs/site6.yaml`):
 | GET | `/api/snapshot` | cameras + tracks + identities + metrics |
 | GET | `/snapshot/{camera_id}.jpg` | latest annotated frame |
 | GET | `/video/{camera_id}.mjpg` | annotated MJPEG stream (detection FPS) |
-| GET | `/rawvideo/{camera_id}.mjpg` | newest frame + burned-in boxes (`display_fps`, default 25) |
+| GET | `/rawvideo/{camera_id}.mjpg` | burned-in boxes (`display_fps=25`, frame-exact by default) |
 | WS | `/ws/events` | events + 1 Hz snapshot |
 
 ## Verification status
@@ -358,13 +359,18 @@ docs/            architecture, data audit, training guide
   filters by time consistency and can exclude conflicts, but path-level GT still
   needs cleaning.
 - The dashboard decouples detection from display: detection/tracking runs at
-  `runtime.target_fps` (25), selected cameras stream the newest frame at
-  `dashboard.display_fps` (25), and the server burns the latest boxes into that
-  same JPEG. Because boxes are part of the image, browser buffering cannot make
-  them lead the video; they can only lag by the detection pipeline latency.
-  At most 2 cameras are streamed, avoiding the browser's ~6 HTTP/1.1
-  connections-per-host limit. `dashboard.display_width/quality` control the
-  bandwidth/CPU trade-off; measured detect/display FPS are shown in the UI.
+  `runtime.target_fps` (25) and selected cameras stream at
+  `dashboard.display_fps` (25). At most 2 cameras are streamed, avoiding the
+  browser's ~6 HTTP/1.1 connections-per-host limit.
+- `dashboard.box_sync` selects box alignment:
+  - `exact` (default): the server draws boxes on the **same detection frame**
+    and streams that frame, so image and boxes are frame-exact. The whole
+    display is delayed by one inference cycle (~tens of ms). If detection drops
+    below display FPS, frames repeat rather than showing unmatched raw frames.
+  - `latest`: newest boxes on the newest raw frame; lower latency, but boxes
+    can lag the video by 1-2 frames.
+  `dashboard.display_width/quality` control the bandwidth/CPU trade-off;
+  measured detect/display FPS are shown in the UI and `box_sync` in the footer.
 - Startup shows `cam_01` + `cam_02` stacked vertically. Clicking a third
   camera replaces the view that has been selected longest (FIFO); click a
   selected camera to remove it.

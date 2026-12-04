@@ -132,9 +132,9 @@ def create_app(orchestrator: Orchestrator, config: AppConfig) -> FastAPI:
             while True:
                 if await request.is_disconnected():
                     break
-                jpeg, _frame_id = await asyncio.to_thread(orchestrator.get_display_jpeg, camera_id)
+                jpeg, frame_id = await asyncio.to_thread(orchestrator.get_display_jpeg, camera_id)
                 if jpeg:
-                    orchestrator.note_display_frame(camera_id)
+                    orchestrator.note_display_frame(camera_id, frame_id)
                     yield (
                         boundary
                         + b"Content-Type: image/jpeg\r\nContent-Length: "

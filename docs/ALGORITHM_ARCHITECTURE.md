@@ -547,7 +547,9 @@ S = cosine(e_q, e_i)
   - 绿：confirmed；黄：confirming；灰：new/unknown。
   - 已选 2 路时点击第 3 路，替换最早选中的一路（FIFO）；点击已选相机可移除。
   - 未选中相机仍在后台检测/跟踪，只是不传输画面。
-- **25 FPS 跟踪 + 25 FPS 显示**：检测/跟踪线程按 `runtime.target_fps=25` 处理最新帧；选中相机按 `display_fps=25` 发送最新原始帧，服务端把最新 bbox 直接画进同一张 JPEG。
+- **25 FPS 跟踪 + 25 FPS 显示**：检测/跟踪线程按 `runtime.target_fps=25` 处理最新帧；选中相机按 `display_fps=25` 发送画面，服务端把 bbox 画进 JPEG。
+  - `dashboard.box_sync: exact`（默认）：bbox 画在**产生该轨迹快照的检测帧**上，画面和框严格同帧；整路显示统一延迟一个推理周期。
+  - `dashboard.box_sync: latest`：最新 bbox 画在最新原始帧上，延迟更低，但框可能落后 1–2 帧。
   - 框和画面来自同一帧，不存在浏览器缓冲导致的“框跑到人前面”问题；代价是检测链路本身约 1–2 帧延迟（框略落后，不会超前）。
 - **跨镜匹配事件流**：时间、源相机/track、目标 ID、分数分项、延迟。
 - **身份列表**：全局 ID、最近相机、相机访问序列、观测数、置信度、状态。
@@ -560,7 +562,7 @@ S = cosine(e_q, e_i)
 - 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”；一个共享 batch 检测线程按 `runtime.target_fps=25` 收集各路最新帧，一次 YOLO 推理生成 6 路检测，再由每路相机线程更新自己的 ByteTrack、GIM 和状态；显示与检测解耦，检测慢只会让框更新变慢，不会拖慢视频。
 - Reader 用绝对墙钟进度控制解码节奏；落后时不再 sleep，直接读下一帧追上来，避免累计慢放。
 - 检测线程不再编码 1440p 烧框 JPEG，避免 25 FPS × 6 路时把 CPU 吃满；`/snapshot`、`/video` 改为按需绘制/编码。
-- 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=25`、`display_width=960`），服务端在缩放后的原始帧上画最新 bbox 和全局 ID，再编码；画面与框天然对齐。
+- 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=25`、`display_width=960`）。`box_sync=exact` 时从检测帧缓存取帧并画该帧对应的 bbox，再编码，画面与框严格同帧；`latest` 时用最新原始帧 + 最新 bbox。
 - 显示流实际发送帧率在 MJPEG 生成器中按 1s 窗口统计，闲置 2s 后归零；检测 FPS 由检测线程 EMA 统计。
 - 延迟：事件携带 `latency_ms`，Dashboard 画 CDF/时间序列（M2）。
 
@@ -589,7 +591,7 @@ S = cosine(e_q, e_i)
 | POST | `/api/identities/{id}/merge` | 人工合并 |
 | POST | `/api/identities/{id}/split` | 人工拆分 |
 | GET | `/video/{camera_id}.mjpg` | 服务端烧框 MJPEG 流（`tile_fps`，排障/录屏） |
-| GET | `/rawvideo/{camera_id}.mjpg` | 最新帧 + 烧框 MJPEG 流（`display_fps=25`，选中相机） |
+| GET | `/rawvideo/{camera_id}.mjpg` | 烧框 MJPEG 流（`display_fps=25`，`box_sync` 决定检测帧/最新帧） |
 | WS | `/ws/events` | 实时事件 + 1 Hz snapshot |
 | GET | `/metrics` | 指标 |
 
@@ -668,6 +670,7 @@ dashboard:
   display_fps: 25              # 选中相机显示流目标帧率
   display_width: 960           # 原始帧下采样宽度
   display_quality: 80
+  box_sync: exact              # exact | latest
 
 tracking:
   batch: true                  # 一个共享 YOLO，6 路当前帧一次推理
@@ -955,8 +958,8 @@ VL-zsReID/
 - 共享批量检测：一个 YOLO 模型、一次 6 帧推理；快速 fake predictor 实测
   batch=6、24.95 batch/s、各路检测 ~25 FPS。ByteTrack 适配已在
   ultralytics 8.4.225 上验证，真实 6 帧 batch predict 在 CPU 上验证通过。
-- `pytest -q`：35 passed, 1 skipped（含 vector store、TCFG、topology、TID、
-  crop、GIM、API、raw 流/overlay；torch 相关测试在安装 torch 后运行）。
+- `pytest -q`：40 passed（含 vector store、TCFG、topology、TID、crop、GIM、
+  API、batch 调度、ByteTrack 适配；torch 相关测试在安装 torch 后运行）。
 
 **M1 待 GPU 验证**：
 
@@ -970,7 +973,7 @@ VL-zsReID/
 - GIM 是贪心 per-tracklet，批量 Hungarian/ILP 在 M2；
 - 无 Tier-2 VLM 融合，caption 为空；
 - 同相机冲突已过滤，但跨相机并发同一 ID 仍可能出现（M2 全局约束）；
-- 显示框采用线性插值，比原始画面晚约一个观测周期（200ms）；
+- 显示框直接烧进最新原始帧，不做客户端插值；框最多比画面晚 1–2 个检测帧；
 - `Dajixiang_link` 存在 many-to-one 歧义，路径级 GT 需要清洗。
 
 ---

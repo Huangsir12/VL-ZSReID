@@ -79,6 +79,10 @@ dashboard:
   display_fps: 25
   display_width: 960
   display_quality: 80
+  # exact: boxes and image come from the same detection frame (frame-exact,
+  #        display is delayed by one inference cycle).
+  # latest: newest boxes on newest raw frame (lower latency, boxes lag 1-2 frames).
+  box_sync: exact
   jpeg_quality: 82
   title: "VL-ZSReID · M1"
 

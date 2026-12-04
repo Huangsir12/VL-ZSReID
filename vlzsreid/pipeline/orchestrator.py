@@ -46,15 +46,22 @@ class RuntimeState:
         self._tracks: dict[str, list[dict]] = {}
         self._track_versions: dict[str, int] = {}
         self._runtimes: dict[str, CameraRuntime] = {}
-        # Latest raw frame for the selected-camera display stream:
+        # Latest raw frame for detection and the "latest" display mode:
         # camera_id -> (image, timestamp, frame_id, width, height)
         self._raw: dict[str, tuple[Any, float, int, int, int]] = {}
+        # Frame that produced the current track snapshot, for frame-exact
+        # display: camera_id -> (image, timestamp, frame_id, width, height,
+        # tracks, track_version).
+        self._display_sources: dict[str, tuple[Any, float, int, int, int, list[dict], int]] = {}
         # On-demand JPEG with boxes burned in, keyed by camera_id ->
         # ((frame_id, track_version, max_width, quality), jpeg).
         # Only streamed/snapshot cameras encode.
         self._display_jpegs: dict[str, tuple[tuple[int, int, int, int], bytes]] = {}
-        # Raw-stream measurement windows: camera_id -> [window_start, frames].
+        # Display-stream measurement windows: camera_id -> [window_start, frames].
+        # Counts unique frame_ids, so repeated frames in exact mode do not
+        # inflate the displayed FPS.
         self._display_windows: dict[str, list[float]] = {}
+        self._display_last_frames: dict[str, int] = {}
 
     def init_camera(self, camera: CameraConfig) -> None:
         with self._lock:
@@ -74,10 +81,23 @@ class RuntimeState:
         width: int,
         height: int,
         last_ts: float,
+        image: Any | None = None,
     ) -> None:
         with self._lock:
-            self._tracks[camera_id] = [t.to_dict() for t in tracks]
-            self._track_versions[camera_id] = self._track_versions.get(camera_id, 0) + 1
+            track_dicts = [t.to_dict() for t in tracks]
+            version = self._track_versions.get(camera_id, 0) + 1
+            self._tracks[camera_id] = track_dicts
+            self._track_versions[camera_id] = version
+            if image is not None:
+                self._display_sources[camera_id] = (
+                    image,
+                    float(last_ts),
+                    int(frames),
+                    int(width),
+                    int(height),
+                    track_dicts,
+                    version,
+                )
             runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
             runtime.fps = round(float(fps), 2)
             runtime.frames = int(frames)
@@ -99,8 +119,20 @@ class RuntimeState:
             runtime.backend = backend
             runtime.source_desc = source_desc
 
-    def get_jpeg(self, camera_id: str, *, max_width: int = 0, quality: int = 80) -> bytes | None:
-        jpeg, _frame_id = self.get_display_jpeg(camera_id, max_width=max_width, quality=quality)
+    def get_jpeg(
+        self,
+        camera_id: str,
+        *,
+        max_width: int = 0,
+        quality: int = 80,
+        exact: bool = True,
+    ) -> bytes | None:
+        jpeg, _frame_id = self.get_display_jpeg(
+            camera_id,
+            max_width=max_width,
+            quality=quality,
+            exact=exact,
+        )
         return jpeg
 
     def update_raw(self, camera_id: str, frame) -> None:
@@ -117,20 +149,32 @@ class RuntimeState:
         with self._lock:
             return self._raw.get(camera_id)
 
-    def get_display_jpeg(self, camera_id: str, max_width: int, quality: int) -> tuple[bytes | None, int]:
-        """Encode the latest raw frame with the latest boxes burned in.
+    def get_display_jpeg(
+        self,
+        camera_id: str,
+        max_width: int,
+        quality: int,
+        exact: bool = True,
+    ) -> tuple[bytes | None, int]:
+        """Encode a display frame with boxes burned in.
 
-        Draw+encode happens here, on demand: idle cameras pay nothing, and the
-        box positions are stamped into the same image the browser displays,
-        so boxes cannot drift ahead of / behind the video.
+        ``exact=True`` uses the frame that produced the current track snapshot,
+        so the boxes and the image are the same frame by construction; the
+        whole display is delayed by the inference latency.  ``exact=False``
+        uses the newest raw frame and the newest boxes (lower latency, but the
+        boxes can be 1-2 frames behind the video).
         """
         with self._lock:
-            raw = self._raw.get(camera_id)
-            if raw is None:
-                return None, -1
-            image, _ts, frame_id, frame_w, _frame_h = raw
-            tracks = [dict(t) for t in self._tracks.get(camera_id, [])]
-            version = self._track_versions.get(camera_id, 0)
+            source = self._display_sources.get(camera_id) if exact else None
+            if source is not None:
+                image, _ts, frame_id, _frame_w, _frame_h, tracks, version = source
+            else:
+                raw = self._raw.get(camera_id)
+                if raw is None:
+                    return None, -1
+                image, _ts, frame_id, _frame_w, _frame_h = raw
+                tracks = list(self._tracks.get(camera_id, []))
+                version = self._track_versions.get(camera_id, 0)
             key = (frame_id, version, int(max_width), int(quality))
             cached = self._display_jpegs.get(camera_id)
             if cached is not None and cached[0] == key:
@@ -147,13 +191,21 @@ class RuntimeState:
                 self._display_jpegs[camera_id] = (key, jpeg)
         return jpeg, frame_id
 
-    def note_display_frame(self, camera_id: str) -> None:
-        """Measure the raw MJPEG delivery rate over one-second windows."""
+    def note_display_frame(self, camera_id: str, frame_id: int) -> None:
+        """Measure unique displayed frames over one-second windows.
+
+        In ``box_sync=exact`` mode the endpoint may re-send the last detection
+        frame while waiting for the next one; counting frame_ids prevents that
+        from being reported as 25 FPS content.
+        """
         now = time.time()
+        frame_id = int(frame_id)
         with self._lock:
             runtime = self._runtimes.setdefault(camera_id, CameraRuntime(camera_id=camera_id))
             window = self._display_windows.setdefault(camera_id, [now, 0.0])
-            window[1] += 1.0
+            if self._display_last_frames.get(camera_id, -1) != frame_id:
+                self._display_last_frames[camera_id] = frame_id
+                window[1] += 1.0
             elapsed = now - window[0]
             if elapsed >= 1.0:
                 runtime.display_fps = round(window[1] / elapsed, 1)
@@ -390,6 +442,7 @@ class CameraWorker(threading.Thread):
                 width=frame.width,
                 height=frame.height,
                 last_ts=frame.timestamp,
+                image=frame.image,
             )
 
             if not paced_by_detector:
@@ -545,6 +598,7 @@ class Orchestrator:
             camera_id,
             max_width=int(dashboard.display_width),
             quality=int(dashboard.jpeg_quality),
+            exact=dashboard.box_sync == "exact",
         )
 
     def cameras_snapshot(self) -> list[dict[str, Any]]:
@@ -587,10 +641,11 @@ class Orchestrator:
             camera_id,
             max_width=int(dashboard.display_width),
             quality=int(dashboard.display_quality),
+            exact=dashboard.box_sync == "exact",
         )
 
-    def note_display_frame(self, camera_id: str) -> None:
-        self.state.note_display_frame(camera_id)
+    def note_display_frame(self, camera_id: str, frame_id: int) -> None:
+        self.state.note_display_frame(camera_id, frame_id)
 
     def identities_snapshot(self) -> list[dict[str, Any]]:
         return self.gim.identities_snapshot() if self.gim is not None else []
@@ -636,6 +691,7 @@ class Orchestrator:
             "snapshot_fps": self.config.dashboard.snapshot_fps,
             "display_target_fps": self.config.dashboard.display_fps,
             "display_width": self.config.dashboard.display_width,
+            "box_sync": self.config.dashboard.box_sync,
             "title": self.config.dashboard.title,
         }
 

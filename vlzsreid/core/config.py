@@ -47,6 +47,11 @@ class DashboardConfig:
     display_fps: float = 25.0
     display_width: int = 960
     display_quality: int = 80
+    # exact: draw boxes on the detection frame itself (frame-exact alignment,
+    #         display is delayed by the inference latency)
+    # latest: draw the newest boxes on the newest raw frame (lower latency,
+    #         boxes can lag the video by 1-2 frames)
+    box_sync: str = "exact"  # exact | latest
     jpeg_quality: int = 80
     title: str = "VL-ZSReID"
 
@@ -221,6 +226,8 @@ def load_config(path: str | Path) -> AppConfig:
 
     if dashboard.port <= 0:
         raise ValueError("dashboard.port must be positive")
+    if dashboard.box_sync not in {"exact", "latest"}:
+        raise ValueError(f"dashboard.box_sync must be exact|latest, got {dashboard.box_sync!r}")
 
     return AppConfig(
         runtime=runtime,
