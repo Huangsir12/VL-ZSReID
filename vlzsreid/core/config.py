@@ -32,6 +32,9 @@ class TrackingConfig:
     min_hits: int = 1
     crop_policy: str = "best_after_k"
     crop_k: int = 5
+    # One shared YOLO model, one inference call for all camera frames.
+    batch: bool = True
+    imgsz: int = 640
 
 
 @dataclass
@@ -184,6 +187,7 @@ def load_config(path: str | Path) -> AppConfig:
     tracking.classes = [int(c) for c in tracking.classes]
     tracking.max_age = int(tracking.max_age)
     tracking.min_hits = max(1, int(tracking.min_hits))
+    tracking.imgsz = int(tracking.imgsz)
 
     if tracking.backend not in VALID_TRACKING_BACKENDS:
         raise ValueError(

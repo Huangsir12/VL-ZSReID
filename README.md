@@ -20,11 +20,12 @@ Training guide: [`docs/TRAINING.md`](docs/TRAINING.md)
 - [x] Multi-camera video / synthetic sources, frame pacing, frame skipping
 - [x] Pluggable tracking backend:
   - `synthetic` — synthetic scene + IoU tracker (no weights, no GPU)
-  - `auto` / `ultralytics` — YOLO11n + ByteTrack
+  - `auto` / `ultralytics` — shared YOLO11n batch detector + per-camera ByteTrack
   - `mock` — motion detector + IoU tracker (CPU fallback)
 - [x] Per-camera track lifecycle, local track IDs, lost/ended handling
 - [x] Dashboard: all cameras track in the background; cam_01 + cam_02 shown at startup
 - [x] 25 FPS tracking + 25 FPS display; clicking a third camera replaces the oldest view
+- [x] Single shared YOLO model; all 6 current frames go through one batched inference per tick, then each camera gets its own ByteTrack
 - [x] Boxes are burned into the display JPEG server-side, so they cannot drift ahead of the video
 - [x] WebSocket events + REST API
 - [x] Tests for config, tracking, API
@@ -176,6 +177,8 @@ Key fields (see `configs/site6.yaml`):
 | `runtime.target_fps` | Processing FPS per camera |
 | `runtime.device` | `auto` / `cpu` / `cuda` for YOLO and CLIP |
 | `tracking.backend` | `synthetic` / `auto` / `ultralytics` / `mock` |
+| `tracking.batch` | Share one YOLO model and batch all camera frames (default true) |
+| `tracking.imgsz` | YOLO inference size (default 640) |
 | `tracking.max_age` | Frames before a lost track is ended |
 | `embedding.backend` | `auto` / `clip` / `mock` |
 | `embedding.model` | CLIP model id (ViT-B/32 default) |
@@ -217,6 +220,10 @@ Verified in the current CPU-only WSL session:
 - Synthetic 6-camera at 25 FPS target: 6 streams track continuously, startup
   shows cam_01 + cam_02 stacked vertically, clicking cam_03/cam_04 replaces the
   oldest view, display stream measured 25.0 FPS, boxes burned into the image.
+- Shared batch detector: with a fast test predictor, 6 camera loops produced
+  **one batch of 6 at 24.95 batches/s** and per-camera detection ~25 FPS. The
+  ByteTrack wiring was validated against ultralytics 8.4.225; a CPU YOLO run
+  verified real batched inference over 6 frames.
 - Real 6-video replay on CPU-only motion fallback is CPU-bound and not
   representative; GPU/YOLO is the intended deployment path. The dashboard shows
   measured detect FPS and display FPS so the actual rate is visible.
@@ -298,8 +305,11 @@ current cache. The `HF_HUB_ENABLE_HF_TRANSFER` warning is unrelated; prefer
   ultralytics failed to load and six 1440p streams are running an expensive CPU
   motion detector — that makes video slow and leaves the GPU idle. Fix the
   ultralytics/weights path first.
-- YOLO11n + CLIP using ~1.6 GB and 8% GPU at 5 FPS is normal. At the 25 FPS
-  config it should rise substantially; if it does not, the backend is on CPU.
+- YOLO11n + CLIP using ~1.6 GB and 8% GPU at 5 FPS is normal. With the shared
+  batch detector, the dashboard **Batch** metric should read `6 × 25Hz` and the
+  footer shows inference ms/device. GPU utilisation and VRAM should rise; if
+  the Batch metric stays at `1 ×`, the camera loops are not converging on one
+  tick — check the log and the Detect FPS.
 - Six 1920x1440/25 FPS files can saturate CPU decode on a shared 16 vCPU box.
   For the demo, transcode once to 960x720 (or use the camera substream at the
   real site); this keeps motion real-time and reduces network bandwidth:

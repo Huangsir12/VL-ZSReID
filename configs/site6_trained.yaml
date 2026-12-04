@@ -20,6 +20,9 @@ tracking:
   iou: 0.3
   classes: [0]
   max_age: 30
+  # One shared YOLO model, one inference call for all camera frames at 25 FPS.
+  batch: true
+  imgsz: 640
 
 embedding:
   backend: clip             # trained config: require real CLIP, no mock fallback

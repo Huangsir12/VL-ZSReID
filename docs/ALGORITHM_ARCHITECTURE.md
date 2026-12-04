@@ -501,6 +501,8 @@ S = cosine(e_q, e_i)
 ### 3.13 实时调度与背压
 
 - 每路有界队列；常规 5–10 FPS，站场 GPU 验证配置提高到 25 FPS（跟踪与显示一致）。
+- **共享批量检测**：只加载一个 YOLO 模型；每个 batch tick 收集 6 路最新帧，一次 `model.predict` 推理 6 张图，再把检测结果分发给每路独立的 ByteTrack。相比每路一个模型、batch=1，显著提高 GPU 利用率并减少 Python 调用次数。
+- 检测调度器统一控制节奏（默认 25 Hz），相机线程不再各自 sleep，否则提交相位漂移会让 batch 退化成单路推理。
 - 快路径优先：CLIP/GIM 帧优先；VLM 队列独立、有界、可丢旧。
 - 批处理：CLIP batch 8–32；VLM batch 1–4（视显存）。
 - GPU 共享：YOLO/CLIP 顺序执行或 CUDA stream；VLM 异步；监控 VRAM。
@@ -549,13 +551,13 @@ S = cosine(e_q, e_i)
   - 框和画面来自同一帧，不存在浏览器缓冲导致的“框跑到人前面”问题；代价是检测链路本身约 1–2 帧延迟（框略落后，不会超前）。
 - **跨镜匹配事件流**：时间、源相机/track、目标 ID、分数分项、延迟。
 - **身份列表**：全局 ID、最近相机、相机访问序列、观测数、置信度、状态。
-- **指标**：检测 FPS 与显示 FPS 分开显示（显示 FPS 由 MJPEG 实际发送帧率测量）、活跃 track、全局 ID 数、confirming 数、累计帧数、uptime。
+- **指标**：Batch（`6 × 25Hz`）、检测 FPS、显示 FPS（MJPEG 实际发送帧率）、活跃 track、全局 ID 数、confirming 数、累计帧数、uptime；footer 显示 batch 推理耗时和设备。
 - **人工操作（M2）**：merge/split、暂停/继续、切换回放/实时。
 
 ### 4.3 技术实现
 
 - FastAPI + WebSocket；静态 HTML/JS（无构建步骤）。
-- 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”，一个检测线程按 `runtime.target_fps=25` 取最新帧跑 YOLO+ByteTrack+ReID/GIM；二者解耦，检测慢只会让框更新变慢，不会拖慢视频。
+- 线程模型：每路一个 reader 线程按源 FPS 解码并保存“最新原始帧”；一个共享 batch 检测线程按 `runtime.target_fps=25` 收集各路最新帧，一次 YOLO 推理生成 6 路检测，再由每路相机线程更新自己的 ByteTrack、GIM 和状态；显示与检测解耦，检测慢只会让框更新变慢，不会拖慢视频。
 - Reader 用绝对墙钟进度控制解码节奏；落后时不再 sleep，直接读下一帧追上来，避免累计慢放。
 - 检测线程不再编码 1440p 烧框 JPEG，避免 25 FPS × 6 路时把 CPU 吃满；`/snapshot`、`/video` 改为按需绘制/编码。
 - 视频：选中相机走 `/rawvideo/{camera}.mjpg`（`display_fps=25`、`display_width=960`），服务端在缩放后的原始帧上画最新 bbox 和全局 ID，再编码；画面与框天然对齐。
@@ -666,6 +668,10 @@ dashboard:
   display_fps: 25              # 选中相机显示流目标帧率
   display_width: 960           # 原始帧下采样宽度
   display_quality: 80
+
+tracking:
+  batch: true                  # 一个共享 YOLO，6 路当前帧一次推理
+  imgsz: 640
 ```
 
 ---
@@ -946,6 +952,9 @@ VL-zsReID/
   点击其他相机替换最早选中视图；`/rawvideo` 按 25 FPS 发送最新帧并烧框，
   1 Hz snapshot 同步相机/身份/指标。合成 6 路实测显示流 25.0 FPS；
   CPU-only motion fallback 在真实 6 路上会饱和，GPU/YOLO 为部署路径。
+- 共享批量检测：一个 YOLO 模型、一次 6 帧推理；快速 fake predictor 实测
+  batch=6、24.95 batch/s、各路检测 ~25 FPS。ByteTrack 适配已在
+  ultralytics 8.4.225 上验证，真实 6 帧 batch predict 在 CPU 上验证通过。
 - `pytest -q`：35 passed, 1 skipped（含 vector store、TCFG、topology、TID、
   crop、GIM、API、raw 流/overlay；torch 相关测试在安装 torch 后运行）。
 

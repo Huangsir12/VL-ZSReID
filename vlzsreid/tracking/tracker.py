@@ -157,14 +157,18 @@ class UltralyticsBackend:
         from ultralytics import YOLO  # lazy import: optional dependency
 
         self._tracking = tracking
-        self._device = None if device == "auto" else device
+        if device == "auto":
+            import torch
+
+            device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        self._device = str(device)
         self._model = YOLO(tracking.detector)
-        if self._device and self._device != "cpu":
+        if self._device != "cpu":
             self._model.to(self._device)
         logger.info(
             "ultralytics loaded model=%s device=%s",
             tracking.detector,
-            getattr(self._model, "device", "auto"),
+            self._device,
         )
 
     def process(self, frame: Frame) -> list[TrackObservation]:
@@ -175,6 +179,7 @@ class UltralyticsBackend:
             "conf": self._tracking.conf,
             "iou": self._tracking.iou,
             "classes": list(self._tracking.classes),
+            "imgsz": int(self._tracking.imgsz),
             "verbose": False,
         }
         if self._device:

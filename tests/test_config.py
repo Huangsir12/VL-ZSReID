@@ -15,6 +15,10 @@ def test_load_site6_base_config():
     assert cfg.embedding.use_safetensors is False
     assert cfg.dashboard.snapshot_fps == 3
     assert cfg.dashboard.port == 6006
+    assert cfg.dashboard.display_fps == 25
+    assert cfg.runtime.target_fps == 25
+    assert cfg.tracking.batch is True
+    assert cfg.tracking.imgsz == 640
     assert cfg.gim.enabled is True
     assert cfg.gim.tau_accept == pytest.approx(0.78)
 

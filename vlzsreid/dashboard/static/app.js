@@ -8,6 +8,7 @@ const state = {
   videoEls: new Map(),
   videoKey: "",
   displayFps: 25,
+  batchStats: null,
   lastSeq: 0,
   eventCount: 0,
   ws: null,
@@ -295,6 +296,13 @@ function renderMetrics(metrics) {
   setText("m-tracks", metrics.active_tracks ?? "-");
   setText("m-identities", metrics.identities ?? "-");
   setText("m-fps", Number(metrics.avg_fps || 0).toFixed(1));
+  const batch = state.batchStats;
+  setText(
+    "m-batch",
+    batch && batch.last_batch_size
+      ? `${batch.last_batch_size} × ${Number(batch.batch_fps || 0).toFixed(0)}Hz`
+      : "–"
+  );
   const viewRates = state.cameras
     .filter((cam) => state.selected.includes(cam.camera_id))
     .map((cam) => Number(cam.display_fps || 0))
@@ -441,6 +449,7 @@ function applySnapshot(data) {
     document.title = data.title;
   }
   if (data.display_target_fps) state.displayFps = Number(data.display_target_fps) || state.displayFps;
+  state.batchStats = data.batch || null;
   if (data.cameras) renderCameras(data.cameras);
   if (data.tracks) renderTracks(data.tracks);
   if (data.identities) renderIdentities(data.identities, data.identity_stats);
@@ -448,7 +457,10 @@ function applySnapshot(data) {
 
   const backends = [...new Set((data.cameras || []).map((cam) => cam.backend).filter(Boolean))];
   const embedder = data.embedder ? ` · embedder: ${data.embedder}` : "";
-  setText("footer-mode", `backend: ${backends.length ? backends.join(", ") : "-"}${embedder}`);
+  const batch = data.batch
+    ? ` · batch ${data.batch.last_batch_size}cam ${Number(data.batch.batch_fps || 0).toFixed(1)}Hz ${Number(data.batch.infer_ms || 0).toFixed(1)}ms (${data.batch.device})`
+    : "";
+  setText("footer-mode", `backend: ${backends.length ? backends.join(", ") : "-"}${embedder}${batch}`);
 }
 
 async function fetchSnapshot() {

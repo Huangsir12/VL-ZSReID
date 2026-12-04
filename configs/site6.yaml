@@ -16,6 +16,9 @@ tracking:
   iou: 0.3
   classes: [0]
   max_age: 30
+  # One shared YOLO model, one inference call for all camera frames at 25 FPS.
+  batch: true
+  imgsz: 640
 
 embedding:
   backend: auto             # clip on AutoDL; mock fallback if torch/CLIP is unavailable

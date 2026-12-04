@@ -15,6 +15,7 @@ from vlzsreid.identity.topology import Topology
 from vlzsreid.io.video_source import open_source
 from vlzsreid.pipeline.draw import draw_track_dicts, encode_jpeg, resize_frame
 from vlzsreid.pipeline.events import EventBus
+from vlzsreid.tracking.batch import BatchByteTrackBackend, SharedBatchYoloDetector
 from vlzsreid.tracking.crop_selector import CropSelector
 from vlzsreid.tracking.service import TrackingService
 from vlzsreid.tracking.tracker import build_backend
@@ -196,6 +197,7 @@ class CameraWorker(threading.Thread):
         stop_event: threading.Event,
         embedder: Embedder | None = None,
         gim: GlobalIdentityManager | None = None,
+        batch_detector: SharedBatchYoloDetector | None = None,
     ):
         super().__init__(name=f"camera-{camera.camera_id}", daemon=True)
         self.camera = camera
@@ -205,6 +207,7 @@ class CameraWorker(threading.Thread):
         self.stop_event = stop_event
         self.embedder = embedder
         self.gim = gim
+        self.batch_detector = batch_detector
         self.crop_selector = CropSelector(config.crop)
         self.tid = TIDCache(tau=float("inf"))
         self._latest_frame = None
@@ -219,7 +222,28 @@ class CameraWorker(threading.Thread):
         try:
             force_synthetic = self.config.tracking.backend == "synthetic"
             source = open_source(self.camera, self.config.runtime, force_synthetic=force_synthetic)
-            backend = build_backend(source, self.camera, self.config)
+            if self.batch_detector is not None and not source.is_synthetic:
+                try:
+                    backend = BatchByteTrackBackend(
+                        camera_id,
+                        self.batch_detector,
+                        self.config.tracking,
+                        frame_rate=float(self.config.runtime.target_fps),
+                    )
+                    logger.info(
+                        "camera=%s backend=%s (shared batch detector)",
+                        camera_id,
+                        backend.name,
+                    )
+                except Exception as exc:  # noqa: BLE001 - optional tracker wiring
+                    logger.warning(
+                        "camera=%s batch tracker unavailable (%s); using per-camera backend.",
+                        camera_id,
+                        exc,
+                    )
+                    backend = build_backend(source, self.camera, self.config)
+            else:
+                backend = build_backend(source, self.camera, self.config)
             self.state.set_backend(camera_id, backend.name, source.source_desc)
             service = TrackingService(camera_id, backend, max_age=self.config.tracking.max_age)
             self.bus.publish(
@@ -304,6 +328,8 @@ class CameraWorker(threading.Thread):
         last_frame_time = time.perf_counter()
         total_tracks = 0
         last_frame_id = -1
+        failures = 0
+        paced_by_detector = bool(getattr(backend, "paced_by_detector", False))
 
         while not self.stop_event.is_set():
             with self._latest_frame_lock:
@@ -315,7 +341,24 @@ class CameraWorker(threading.Thread):
                 continue
             last_frame_id = frame.frame_id
 
-            tracks, events = service.process(frame)
+            try:
+                tracks, events = service.process(frame)
+                failures = 0
+            except Exception as exc:  # noqa: BLE001 - keep the reader/display alive
+                if self.stop_event.is_set():
+                    break
+                failures += 1
+                logger.exception("camera=%s tracking failed (%d)", camera_id, failures)
+                self.state.set_error(camera_id, str(exc))
+                self.bus.publish(
+                    {"type": "camera_error", "camera_id": camera_id, "error": str(exc)}
+                )
+                if failures >= 20:
+                    logger.error("camera=%s stopping after repeated tracking failures", camera_id)
+                    break
+                self.stop_event.wait(0.2)
+                continue
+
             for event in events:
                 event_type = event.get("type")
                 if event_type == "track_started":
@@ -349,12 +392,15 @@ class CameraWorker(threading.Thread):
                 last_ts=frame.timestamp,
             )
 
-            next_t += period
-            sleep_for = next_t - time.perf_counter()
-            if sleep_for > 0:
-                self.stop_event.wait(sleep_for)
-            else:
-                next_t = time.perf_counter()
+            if not paced_by_detector:
+                next_t += period
+                sleep_for = next_t - time.perf_counter()
+                if sleep_for > 0:
+                    self.stop_event.wait(sleep_for)
+                else:
+                    next_t = time.perf_counter()
+            # With the shared batch detector, the detector thread owns the
+            # cadence; sleeping here would desynchronise the camera loops.
 
     def _associate_identities(self, frame, tracks: list[Track]) -> None:
         assert self.embedder is not None and self.gim is not None
@@ -429,6 +475,7 @@ class Orchestrator:
         self.topology: Topology | None = None
         self.embedder: Embedder | None = None
         self.gim: GlobalIdentityManager | None = None
+        self.batch_detector: SharedBatchYoloDetector | None = None
         if config.gim.enabled:
             self.topology = Topology(config.cameras, config.topology)
             self.embedder = build_embedder(config.embedding)
@@ -440,11 +487,35 @@ class Orchestrator:
                 len(self.gim.records),
             )
 
+    def _batch_detection_enabled(self) -> bool:
+        if not bool(self.config.tracking.batch):
+            return False
+        if self.config.tracking.backend not in {"auto", "ultralytics"}:
+            return False
+        return any(not camera.is_synthetic for camera in self.config.cameras)
+
     def start(self) -> None:
         if self.workers:
             return
         self.stop_event = threading.Event()
         self.started_at = time.time()
+        self.batch_detector = None
+        if self._batch_detection_enabled():
+            expected = len([camera for camera in self.config.cameras if not camera.is_synthetic])
+            try:
+                self.batch_detector = SharedBatchYoloDetector(
+                    self.config.tracking,
+                    self.config.runtime.device,
+                    expected_cameras=expected,
+                    target_fps=float(self.config.runtime.target_fps),
+                )
+                self.batch_detector.start()
+            except Exception:  # noqa: BLE001 - fall back to per-camera backends
+                logger.exception(
+                    "shared batch detector unavailable; falling back to per-camera detection"
+                )
+                self.batch_detector = None
+
         for camera in self.config.cameras:
             worker = CameraWorker(
                 camera,
@@ -454,12 +525,16 @@ class Orchestrator:
                 self.stop_event,
                 embedder=self.embedder,
                 gim=self.gim,
+                batch_detector=self.batch_detector,
             )
             self.workers[camera.camera_id] = worker
             worker.start()
 
     def stop(self) -> None:
         self.stop_event.set()
+        if self.batch_detector is not None:
+            self.batch_detector.stop()
+            self.batch_detector = None
         for worker in self.workers.values():
             worker.join(timeout=3.0)
         self.workers.clear()
@@ -525,6 +600,9 @@ class Orchestrator:
             return {"identities": 0, "active": 0, "lost": 0, "observations": 0}
         return self.gim.stats()
 
+    def batch_stats(self) -> dict[str, Any] | None:
+        return self.batch_detector.stats() if self.batch_detector is not None else None
+
     def metrics_snapshot(self) -> dict[str, Any]:
         cameras = self.cameras_snapshot()
         active = sum(c.get("active_tracks", 0) for c in cameras)
@@ -553,6 +631,7 @@ class Orchestrator:
             "metrics": self.metrics_snapshot(),
             "topology": self.topology.describe() if self.topology is not None else [],
             "embedder": self.embedder.name if self.embedder is not None else None,
+            "batch": self.batch_stats(),
             "tile_fps": self.config.dashboard.tile_fps,
             "snapshot_fps": self.config.dashboard.snapshot_fps,
             "display_target_fps": self.config.dashboard.display_fps,
